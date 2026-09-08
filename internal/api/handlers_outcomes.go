@@ -12,6 +12,9 @@ import (
 // side by side and labelled for what they are: retries make the event-level delivered
 // share look far worse than the share of mail that actually arrives.
 //
+// delivered_final + still_retrying + bounced + rejected == messages, so the four can be
+// drawn as a part-to-whole; permanently_failed is the bounced+rejected subtotal.
+//
 // Defaults to the last 30 days.
 func (s *Server) handleDeliveryOutcomes(w http.ResponseWriter, r *http.Request) {
 	now := time.Now().UTC()
@@ -47,6 +50,8 @@ func (s *Server) handleDeliveryOutcomes(w http.ResponseWriter, r *http.Request) 
 		"first_attempt_delivered": o.FirstAttemptDelivered,
 		"delivered_final":         o.DeliveredFinal,
 		"permanently_failed":      o.PermanentlyFailed,
+		"bounced":                 o.Bounced,
+		"rejected":                o.Rejected,
 		"still_retrying":          o.StillRetrying,
 		"ever_deferred":           o.EverDeferred,
 		"deferral_events":         o.DeferralEvents,

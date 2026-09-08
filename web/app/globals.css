@@ -870,7 +870,6 @@ table a:hover {
   font-weight: 700;
   color: var(--text-1);
   line-height: 1.1;
-  font-variant-numeric: tabular-nums;
 }
 
 .stat-card .sub {
@@ -2473,3 +2472,336 @@ table a:hover {
 
 .metric-note strong { color: var(--text-1); }
 .metric-note em { font-style: italic; }
+
+/* ============================================================
+   33. Operations board
+   ============================================================ */
+
+.page-sub {
+  margin: 0.35rem 0 0;
+  max-width: 60ch;
+  font-size: 0.85rem;
+  color: var(--text-2);
+}
+
+/* Named bands rather than one undifferentiated grid — the board is read
+   top-to-bottom by urgency, so each group says what it is. */
+.band-head {
+  display: flex;
+  align-items: baseline;
+  gap: 0.9rem;
+  flex-wrap: wrap;
+  margin: 1.75rem 0 0.75rem;
+  padding-bottom: 0.4rem;
+  border-bottom: 2px solid var(--border-strong);
+}
+
+.band-title {
+  margin: 0;
+  font-size: 0.8rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: var(--text-1);
+}
+
+.band-note {
+  margin: 0;
+  font-size: 0.78rem;
+  color: var(--text-3);
+}
+
+.board-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(330px, 1fr));
+  gap: 1rem;
+  align-items: start;
+}
+
+.panel { margin: 0; }
+
+/* A panel that carries a table or a full-width series spans the whole row. */
+.panel-wide { grid-column: 1 / -1; }
+
+/* Refetch holds the previous render instead of flashing a skeleton, so changing
+   the time range never makes the board jump. */
+.panel-stale {
+  opacity: 0.55;
+  transition: opacity 120ms ease-out;
+}
+
+.panel-msg {
+  margin: 0;
+  font-size: 0.82rem;
+  color: var(--text-3);
+}
+
+.panel-msg.is-error { color: var(--red-text); }
+
+.unit-note {
+  font-size: 0.72rem;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--text-3);
+}
+
+/* ── Stat tiles: tone + sparkline ── */
+
+.stat-card.tone-good .value { color: var(--green-text); }
+.stat-card.tone-warn .value { color: var(--yellow-text); }
+.stat-card.tone-bad .value { color: var(--red-text); }
+
+.sparkline {
+  display: block;
+  margin: 0.3rem 0 0.1rem;
+  overflow: visible;
+}
+
+/* ── Donut ── */
+
+.donut-wrap {
+  display: flex;
+  align-items: center;
+  gap: 1.25rem;
+  flex-wrap: wrap;
+}
+
+.donut {
+  position: relative;
+  flex-shrink: 0;
+}
+
+.donut circle { transition: stroke-width 100ms ease-out; }
+
+.donut-center {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  pointer-events: none;
+  text-align: center;
+}
+
+.donut-center b {
+  font-size: 1.55rem;
+  font-weight: 600;
+  line-height: 1.1;
+  color: var(--text-1);
+}
+
+.donut-center span {
+  font-size: 0.7rem;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--text-3);
+}
+
+.donut-key {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  flex: 1 1 11rem;
+  min-width: 11rem;
+  font-size: 0.8rem;
+}
+
+.donut-key li {
+  display: grid;
+  grid-template-columns: 10px 1fr auto auto;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.28rem 0.3rem;
+  border-radius: var(--r-sm);
+}
+
+.donut-key li.is-hover { background: var(--surface-2); }
+.donut-key-label { color: var(--text-2); }
+.donut-key b { color: var(--text-1); font-variant-numeric: tabular-nums; }
+
+.donut-key-n {
+  color: var(--text-3);
+  font-variant-numeric: tabular-nums;
+  font-size: 0.74rem;
+  min-width: 3.5rem;
+  text-align: right;
+}
+
+/* ── Meters ── */
+
+.meter + .meter { margin-top: 0.85rem; }
+
+.meter-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 0.75rem;
+}
+
+.meter-label { font-size: 0.82rem; color: var(--text-2); }
+
+.meter-value {
+  font-size: 0.95rem;
+  color: var(--text-1);
+  font-variant-numeric: tabular-nums;
+}
+
+/* The unfilled track is a lighter step of the same ramp, so the whole bar reads
+   as one scale rather than a fill on a neutral slot. */
+.meter-track {
+  margin-top: 0.3rem;
+  height: 10px;
+  border-radius: var(--r-sm);
+  background: var(--brand-pale);
+  overflow: hidden;
+}
+
+.meter-fill {
+  display: block;
+  height: 100%;
+  min-width: 2px;
+  border-radius: var(--r-sm);
+  background: var(--brand);
+}
+
+.meter-fill.tone-good { background: #157f4f; }
+.meter-fill.tone-warn { background: #d9a406; }
+.meter-fill.tone-bad { background: #9b1c1c; }
+
+.meter-caption {
+  margin-top: 0.25rem;
+  font-size: 0.73rem;
+  color: var(--text-3);
+}
+
+/* ── Compact tables inside panels ── */
+
+.mini-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.8rem;
+}
+
+.mini-table th {
+  text-align: left;
+  font-size: 0.7rem;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--text-3);
+  font-weight: 600;
+  padding: 0 0.5rem 0.35rem 0;
+  border-bottom: 1px solid var(--border);
+  white-space: nowrap;
+}
+
+.mini-table td {
+  padding: 0.35rem 0.5rem 0.35rem 0;
+  border-bottom: 1px solid var(--border);
+  color: var(--text-1);
+}
+
+.mini-table tr:last-child td { border-bottom: 0; }
+.mini-table tr.is-total td { font-weight: 600; border-top: 1px solid var(--border-strong); }
+
+/* Columns of figures align; standalone display values do not (see stat tiles). */
+.mini-table .num,
+.board-table .num {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.mini-table .mono,
+.board-table .mono { font-family: var(--font-mono); font-size: 0.76rem; }
+
+.mini-table .dim,
+.board-table .dim { color: var(--text-3); }
+
+.mini-table .is-warn { color: var(--yellow-text); font-weight: 600; }
+.mini-table .is-bad { color: var(--red-text); font-weight: 600; }
+
+/* ── Domain board ── */
+
+.board-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.82rem;
+}
+
+.board-table th {
+  text-align: left;
+  font-size: 0.7rem;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--text-3);
+  font-weight: 600;
+  padding: 0 0.6rem 0.4rem 0;
+  border-bottom: 1px solid var(--border-strong);
+  white-space: nowrap;
+}
+
+.board-table td {
+  padding: 0.4rem 0.6rem 0.4rem 0;
+  border-bottom: 1px solid var(--border);
+  vertical-align: middle;
+}
+
+.board-table tr:last-child td { border-bottom: 0; }
+.board-table tbody tr:hover { background: var(--surface-2); }
+
+.board-table .cell-name { font-weight: 500; }
+.board-table .grade {
+  margin-left: 0.35rem;
+  font-size: 0.7rem;
+  color: var(--text-3);
+}
+
+.board-table .cell-meter { width: 7rem; padding-right: 0; }
+
+.row-meter {
+  display: block;
+  height: 8px;
+  width: 100%;
+  background: var(--surface-3);
+  border-radius: var(--r-sm);
+  overflow: hidden;
+}
+
+.row-meter-fill {
+  display: block;
+  height: 100%;
+  min-width: 2px;
+  border-radius: var(--r-sm);
+}
+
+.row-meter-fill.tone-good { background: #157f4f; }
+.row-meter-fill.tone-warn { background: #d9a406; }
+.row-meter-fill.tone-bad { background: #9b1c1c; }
+
+@media (max-width: 640px) {
+  .board-grid { grid-template-columns: 1fr; }
+  .donut-wrap { justify-content: center; }
+}
+
+/* The command strip runs eight tiles. Left to auto-fit they land six-then-two, which
+   reads as an accident; four across gives a deliberate 4×2 block on a wide screen. */
+@media (min-width: 1180px) {
+  .stat-cards { grid-template-columns: repeat(4, 1fr); }
+}
+
+/* Panel headers carry a title plus up to three tools (legend, table toggle, link).
+   When they don't fit on one line the tools wrap as a group rather than the title
+   breaking mid-phrase. */
+.panel > .card-header {
+  flex-wrap: wrap;
+  align-items: baseline;
+  row-gap: 0.5rem;
+}
+
+.panel > .card-header h2 {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.panel > .card-header .chart-header-tools { margin-left: auto; }
