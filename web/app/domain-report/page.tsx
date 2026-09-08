@@ -59,7 +59,8 @@ export default function DomainReportPage() {
       <h1>Domain Report</h1>
       <p className="section-desc">
         An on-demand deliverability summary for one sending domain — copy the block straight into a
-        client report. (For scheduled email reports, see Reports.)
+        client report. Counts are messages, not delivery attempts, so they match the figures on the
+        overview. (For scheduled email reports, see Reports.)
       </p>
 
       <form onSubmit={generate} className="settings-form" style={{ marginBottom: "1.5rem" }}>
@@ -103,19 +104,37 @@ export default function DomainReportPage() {
             <p className="section-desc">No mail sent from this domain in the period.</p>
           ) : (
             <>
+              {/* Message counts, matching the overview's headline figures — not the
+                  per-attempt counts in the trend charts. */}
               <div style={{ display: "flex", gap: "1.5rem", flexWrap: "wrap", margin: "0.75rem 0" }}>
-                <Stat label="Sent" value={c.total.toLocaleString()} />
+                <Stat label="Messages" value={c.total.toLocaleString()} />
                 <Stat label="Delivered" value={`${c.delivered.toLocaleString()} (${pct(c.delivered, c.total)})`} />
                 <Stat label="Bounced" value={`${c.bounced.toLocaleString()} (${pct(c.bounced, c.total)})`} />
-                <Stat label="Deferred" value={`${c.deferred.toLocaleString()} (${pct(c.deferred, c.total)})`} />
                 <Stat label="Rejected" value={`${c.rejected.toLocaleString()} (${pct(c.rejected, c.total)})`} />
+                <Stat label="Still retrying" value={`${c.deferred.toLocaleString()} (${pct(c.deferred, c.total)})`} />
               </div>
+
+              {report.retries && (
+                <p className="field-hint">
+                  {report.retries.first_attempt_delivered.toLocaleString()} (
+                  {pct(report.retries.first_attempt_delivered, c.total)}) delivered on the first
+                  attempt.
+                  {report.retries.ever_deferred > 0 && (
+                    <>
+                      {" "}
+                      {report.retries.ever_deferred.toLocaleString()} messages were retried before
+                      resolving, generating {report.retries.deferral_events.toLocaleString()}{" "}
+                      deferral events.
+                    </>
+                  )}
+                </p>
+              )}
 
               {report.providers && report.providers.length > 0 && (
                 <>
                   <h3 className="subhead">By provider</h3>
                   <div className="table-wrap"><table>
-                    <thead><tr><th>Provider</th><th>Sent</th><th>Delivered</th><th>Bounced</th></tr></thead>
+                    <thead><tr><th>Provider</th><th>Messages</th><th>Delivered</th><th>Bounced</th></tr></thead>
                     <tbody>
                       {report.providers.map((p) => (
                         <tr key={p.provider}>

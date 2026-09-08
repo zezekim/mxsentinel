@@ -476,6 +476,9 @@ services:
       context: ../web
       args:
         NEXT_PUBLIC_API_BASE: "http://localhost:8080"
+        # Set by deploy/self-update.sh to the commit being deployed; drives the masthead
+        # version and the "new version available" reload prompt.
+        MXS_BUILD_ID: "${MXS_BUILD_ID:-}"
     image: mxsentinel-dashboard:local
     # Not covered by the x-app anchor (own build), so it needs its own policy —
     # without it a host reboot leaves the UI down and Caddy serves 502.

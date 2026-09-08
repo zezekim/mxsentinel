@@ -41,6 +41,7 @@ services:
     build:
       args:
         NEXT_PUBLIC_API_BASE: "same-origin"
+        MXS_BUILD_ID: "${MXS_BUILD_ID:-}"
 
 volumes:
   caddydata:

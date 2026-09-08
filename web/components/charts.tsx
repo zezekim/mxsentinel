@@ -34,6 +34,16 @@ export const OUTCOME_LABEL: Record<OutcomeKey, string> = {
   rejected: "Rejected",
 };
 
+// The same four keys mean something different once the counts are per MESSAGE rather than
+// per attempt: a message in the "deferred" bucket has not failed, it simply has no verdict
+// yet. Pass these to Legend/ProviderBars wherever the data comes from /v1/reports/*.
+export const MESSAGE_OUTCOME_LABEL: Record<OutcomeKey, string> = {
+  delivered: "Delivered",
+  deferred: "Still retrying",
+  bounced: "Bounced",
+  rejected: "Rejected",
+};
+
 // Magnitude bars encode one measure, so they take a single hue rather than one
 // colour per row — colouring nominal rows by rank would spend the identity
 // channel re-encoding what bar length already shows.
@@ -73,13 +83,19 @@ function useMeasure() {
 
 // ─── Shared chrome ────────────────────────────────────────────────────────────
 
-export function Legend({ keys }: { keys: OutcomeKey[] }) {
+export function Legend({
+  keys,
+  labels = OUTCOME_LABEL,
+}: {
+  keys: OutcomeKey[];
+  labels?: Record<OutcomeKey, string>;
+}) {
   return (
     <ul className="chart-legend">
       {keys.map((k) => (
         <li key={k}>
           <span className="chart-swatch" style={{ background: OUTCOME[k] }} aria-hidden="true" />
-          {OUTCOME_LABEL[k]}
+          {labels[k]}
         </li>
       ))}
     </ul>
@@ -399,7 +415,13 @@ export function RateChart({ points, granularity }: { points: SeriesPoint[]; gran
 
 // Horizontal because provider names are long and read better as row labels than
 // as rotated tick text.
-export function ProviderBars({ rows }: { rows: ReportProviderRow[] }) {
+export function ProviderBars({
+  rows,
+  labels = OUTCOME_LABEL,
+}: {
+  rows: ReportProviderRow[];
+  labels?: Record<OutcomeKey, string>;
+}) {
   const max = rows.reduce((m, r) => Math.max(m, r.total), 0) || 1;
 
   return (
@@ -419,7 +441,7 @@ export function ProviderBars({ rows }: { rows: ReportProviderRow[] }) {
                       key={k}
                       className="provider-seg"
                       style={{ width: `${(v / r.total) * 100}%`, background: OUTCOME[k] }}
-                      title={`${OUTCOME_LABEL[k]}: ${fmtInt(v)}`}
+                      title={`${labels[k]}: ${fmtInt(v)}`}
                     />
                   );
                 })}
@@ -457,6 +479,349 @@ export function BarList({
           <div className="bar-figs">
             <b>{fmtInt(r.value)}</b>
             {r.sub && <span>{r.sub}</span>}
+          </div>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+// ─── Palettes for the operations board ────────────────────────────────────────
+//
+// Seed-list placement is a status scale, not series identity: inbox is good, spam is a
+// warning, missing is bad. It reuses three steps of the validated outcome set, which
+// clears CVD separation as an adjacent trio (worst pair ΔE 18.2 protan). Amber sits
+// below 3:1 on white, so every chart using it ships direct labels and a table view.
+export const PLACEMENT = {
+  inbox: OUTCOME.delivered,
+  spam: OUTCOME.deferred,
+  missing: OUTCOME.rejected,
+} as const;
+
+export type PlacementKey = keyof typeof PLACEMENT;
+export const PLACEMENT_KEYS: PlacementKey[] = ["inbox", "spam", "missing"];
+export const PLACEMENT_LABEL: Record<PlacementKey, string> = {
+  inbox: "Inbox",
+  spam: "Spam",
+  missing: "Missing",
+};
+
+// De-emphasis gray for sparkline context and "rest of the field" marks.
+const MUTED_MARK = "#93a1ab";
+
+// ─── Stat tile ────────────────────────────────────────────────────────────────
+
+// The KPI contract: label, value, optional sub-line, optional 12-point sparkline.
+// Values use proportional figures — tabular-nums makes a display-size number look
+// loose, and these do not align in a column.
+export function StatTile({
+  label,
+  value,
+  sub,
+  tone,
+  spark,
+  primary,
+}: {
+  label: string;
+  value: string;
+  sub?: ReactNode;
+  tone?: "good" | "warn" | "bad";
+  spark?: number[];
+  primary?: boolean;
+}) {
+  return (
+    <div className={`stat-card${primary ? " is-primary" : ""}${tone ? ` tone-${tone}` : ""}`}>
+      <div className="label">{label}</div>
+      <div className="value">{value}</div>
+      {spark && spark.length > 1 && <Sparkline values={spark} />}
+      {sub && <div className="sub">{sub}</div>}
+    </div>
+  );
+}
+
+// ─── Sparkline ────────────────────────────────────────────────────────────────
+
+// Context, not a readable chart: no axis, no labels. The final point is marked in the
+// accent hue so "where it ends up" is legible; the value itself lives in the tile.
+export function Sparkline({ values, width = 132, height = 26 }: { values: number[]; width?: number; height?: number }) {
+  if (values.length < 2) return null;
+  const max = Math.max(...values, 1);
+  const stepX = width / (values.length - 1);
+  const y = (v: number) => height - 2 - (v / max) * (height - 4);
+  const d = values.map((v, i) => `${i === 0 ? "M" : "L"}${(i * stepX).toFixed(1)},${y(v).toFixed(1)}`).join(" ");
+  const lastX = width;
+  const lastY = y(values[values.length - 1]);
+
+  return (
+    <svg className="sparkline" width={width} height={height} aria-hidden="true" focusable="false">
+      <path d={d} fill="none" stroke={MUTED_MARK} strokeWidth={2} strokeLinecap="round" strokeLinejoin="round" />
+      <circle cx={lastX - 3} cy={lastY} r={3.5} fill={BAR_HUE} stroke={SURFACE} strokeWidth={2} />
+    </svg>
+  );
+}
+
+// ─── Donut: part-to-whole ─────────────────────────────────────────────────────
+
+export interface DonutSlice {
+  key: string;
+  label: string;
+  value: number;
+  color: string;
+}
+
+// Part-to-whole at a glance, capped at the six segments a ring can carry. The centre
+// holds the one number the ring is about, so the reader never has to compare arc
+// lengths to get the headline — the ring only has to show the shape of the split.
+//
+// Segments are separated by a 2px surface gap (drawn as a stroke in the surface
+// colour on each arc), never by an outline around each slice.
+export function Donut({
+  slices,
+  centerValue,
+  centerLabel,
+  size = 168,
+}: {
+  slices: DonutSlice[];
+  centerValue: string;
+  centerLabel: string;
+  size?: number;
+}) {
+  const [hover, setHover] = useState<string | null>(null);
+  const shown = slices.filter((s) => s.value > 0);
+  const total = shown.reduce((t, s) => t + s.value, 0);
+  const r = size / 2;
+  const stroke = size * 0.17;
+  const radius = r - stroke / 2;
+  const circ = 2 * Math.PI * radius;
+
+  if (total === 0) return <p className="no-results">No messages in this period.</p>;
+
+  let offset = 0;
+  return (
+    <div className="donut-wrap">
+      <div className="donut" style={{ width: size, height: size }}>
+        <svg width={size} height={size} role="img" aria-label={`${centerLabel}: ${centerValue}`}>
+          <g transform={`rotate(-90 ${r} ${r})`}>
+            {shown.map((s) => {
+              const frac = s.value / total;
+              const len = frac * circ;
+              const el = (
+                <circle
+                  key={s.key}
+                  cx={r}
+                  cy={r}
+                  r={radius}
+                  fill="none"
+                  stroke={s.color}
+                  strokeWidth={hover === s.key ? stroke + 4 : stroke}
+                  strokeDasharray={`${Math.max(0, len - 2)} ${circ - Math.max(0, len - 2)}`}
+                  strokeDashoffset={-offset}
+                  onMouseEnter={() => setHover(s.key)}
+                  onMouseLeave={() => setHover(null)}
+                />
+              );
+              offset += len;
+              return el;
+            })}
+          </g>
+        </svg>
+        <div className="donut-center">
+          <b>{centerValue}</b>
+          <span>{centerLabel}</span>
+        </div>
+      </div>
+      {/* Direct labels rather than a bare legend: the share is on the row, so the
+          amber segment stays readable despite sitting under 3:1 on white. */}
+      <ul className="donut-key">
+        {shown.map((s) => (
+          <li
+            key={s.key}
+            className={hover === s.key ? "is-hover" : undefined}
+            onMouseEnter={() => setHover(s.key)}
+            onMouseLeave={() => setHover(null)}
+          >
+            <span className="chart-swatch" style={{ background: s.color }} aria-hidden="true" />
+            <span className="donut-key-label">{s.label}</span>
+            <b>{fmtPct(s.value / total, 1)}</b>
+            <span className="donut-key-n">{fmtInt(s.value)}</span>
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}
+
+// ─── Meter: one ratio against its limit ───────────────────────────────────────
+
+// The unfilled track is a lighter step of the same hue so the whole bar reads as one
+// scale. Severity thresholds are passed in because "high is good" (a pass rate) and
+// "high is bad" (a bounce rate) both occur on this board.
+export function Meter({
+  label,
+  value,
+  caption,
+  tone = "neutral",
+}: {
+  label: string;
+  value: number; // 0..1
+  caption?: string;
+  tone?: "good" | "warn" | "bad" | "neutral";
+}) {
+  const pctVal = Math.max(0, Math.min(1, value));
+  return (
+    <div className="meter">
+      <div className="meter-head">
+        <span className="meter-label">{label}</span>
+        <b className="meter-value">{fmtPct(pctVal, 1)}</b>
+      </div>
+      <div className="meter-track">
+        <span className={`meter-fill tone-${tone}`} style={{ width: `${pctVal * 100}%` }} />
+      </div>
+      {caption && <div className="meter-caption">{caption}</div>}
+    </div>
+  );
+}
+
+// Threshold helper shared by the meters: high-is-good measures (pass rates, uptime).
+export function toneForRate(rate: number, warn = 0.9, bad = 0.75): "good" | "warn" | "bad" {
+  if (rate >= warn) return "good";
+  if (rate >= bad) return "warn";
+  return "bad";
+}
+
+// ─── Line: a single rate over time ────────────────────────────────────────────
+
+// One series, so no legend box — the panel title names it. The value is direct-labeled
+// at the end point only; the rest is carried by the axis and the hover readout.
+export function RateLine({
+  points,
+  height = 150,
+  format = (v: number) => fmtPct(v, 0),
+}: {
+  points: { label: string; value: number }[];
+  height?: number;
+  format?: (v: number) => string;
+}) {
+  const { ref, width } = useMeasure();
+  const [hover, setHover] = useState<number | null>(null);
+
+  if (points.length === 0) return <p className="no-results">No data in this period.</p>;
+
+  const padL = 44;
+  const padR = 52;
+  const padT = 12;
+  const padB = 24;
+  const w = Math.max(width, 260);
+  const plotW = Math.max(1, w - padL - padR);
+  const plotH = height - padT - padB;
+
+  const x = (i: number) => padL + (points.length === 1 ? plotW / 2 : (i / (points.length - 1)) * plotW);
+  const y = (v: number) => padT + (1 - Math.max(0, Math.min(1, v))) * plotH;
+  const d = points.map((p, i) => `${i === 0 ? "M" : "L"}${x(i).toFixed(1)},${y(p.value).toFixed(1)}`).join(" ");
+  const last = points[points.length - 1];
+  const ticks = [0, 0.25, 0.5, 0.75, 1];
+
+  return (
+    <div className="chart" ref={ref}>
+      <svg width={w} height={height} role="img" aria-label="Rate over time">
+        {ticks.map((t) => (
+          <g key={t}>
+            <line x1={padL} x2={padL + plotW} y1={y(t)} y2={y(t)} stroke={GRID} strokeWidth={1} />
+            <text x={padL - 8} y={y(t) + 4} textAnchor="end" fontSize={11} fill={AXIS_TEXT}>
+              {format(t)}
+            </text>
+          </g>
+        ))}
+        <path d={d} fill="none" stroke={BAR_HUE} strokeWidth={2} strokeLinecap="round" strokeLinejoin="round" />
+        {/* Past ~20 buckets a marker per point crowds the line into a dotted band, so
+            only the end point is drawn. The hover targets stay on every bucket. */}
+        {points.map((p, i) =>
+          points.length <= 20 || i === points.length - 1 || hover === i ? (
+            <circle
+              key={p.label}
+              cx={x(i)}
+              cy={y(p.value)}
+              r={hover === i ? 5 : 3.5}
+              fill={BAR_HUE}
+              stroke={SURFACE}
+              strokeWidth={2}
+            />
+          ) : null,
+        )}
+        {/* Invisible hit bands: the mark is small, the target is the whole column. */}
+        {points.map((p, i) => (
+          <rect
+            key={`hit-${p.label}`}
+            x={x(i) - Math.max(12, plotW / points.length / 2)}
+            y={padT}
+            width={Math.max(24, plotW / points.length)}
+            height={plotH}
+            fill="transparent"
+            onMouseEnter={() => setHover(i)}
+            onMouseLeave={() => setHover(null)}
+          />
+        ))}
+        {/* Direct-label the end point only. */}
+        <text x={x(points.length - 1) + 10} y={y(last.value) + 4} fontSize={12} fill={AXIS_TEXT} fontWeight={600}>
+          {format(last.value)}
+        </text>
+        <text x={padL} y={height - 6} fontSize={11} fill={AXIS_TEXT}>
+          {points[0].label}
+        </text>
+        {points.length > 1 && (
+          <text x={padL + plotW} y={height - 6} fontSize={11} fill={AXIS_TEXT} textAnchor="end">
+            {last.label}
+          </text>
+        )}
+      </svg>
+      {hover !== null && (
+        <Tooltip x={x(hover)} y={y(points[hover].value) - 10} width={w}>
+          <div className="chart-tooltip-title">{points[hover].label}</div>
+          <div className="chart-tooltip-foot">
+            <span>Rate</span>
+            <b>{format(points[hover].value)}</b>
+          </div>
+        </Tooltip>
+      )}
+    </div>
+  );
+}
+
+// ─── Generic stacked composition rows ─────────────────────────────────────────
+
+export interface StackRow {
+  label: string;
+  total: number;
+  parts: { key: string; value: number; color: string; label: string }[];
+  figure?: string;
+}
+
+// Part-to-whole across several named rows (placement per provider, and anywhere else a
+// composition repeats). Same 2px surface gaps as ProviderBars.
+export function StackedRows({ rows }: { rows: StackRow[] }) {
+  const max = rows.reduce((m, r) => Math.max(m, r.total), 0) || 1;
+  return (
+    <div className="provider-bars">
+      {rows.map((r) => (
+        <div key={r.label} className="provider-row">
+          <div className="provider-name" title={r.label}>{r.label}</div>
+          <div className="provider-track">
+            <div className="provider-stack" style={{ width: `${(r.total / max) * 100}%` }}>
+              {r.parts.map((p) =>
+                p.value <= 0 ? null : (
+                  <span
+                    key={p.key}
+                    className="provider-seg"
+                    style={{ width: `${(p.value / r.total) * 100}%`, background: p.color }}
+                    title={`${p.label}: ${fmtInt(p.value)}`}
+                  />
+                ),
+              )}
+            </div>
+          </div>
+          <div className="provider-figs">
+            {r.figure && <b>{r.figure}</b>}
+            <span>{fmtInt(r.total)}</span>
           </div>
         </div>
       ))}

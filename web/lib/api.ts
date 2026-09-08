@@ -1177,12 +1177,26 @@ export interface WhmcsPushLogEntry {
 }
 
 // ── Ad-hoc per-domain deliverability report ─────────────────────────────────
+// Outcome counts from /v1/reports/*, in MESSAGES — the same basis as DeliveryOutcomes and
+// the overview headline, deliberately NOT the per-attempt basis of SeriesPoint. Every
+// message lands in exactly one bucket, so the four sum to `total`:
+//   delivered — reached the recipient on some attempt
+//   bounced / rejected — gave up permanently
+//   deferred — still being retried, no verdict yet
 export interface ReportCounts {
   delivered: number;
   deferred: number;
   bounced: number;
   rejected: number;
   total: number;
+}
+
+// How much retrying it took to reach `delivered`. A domain can be 99% delivered and still
+// be arriving late, which is what these numbers expose.
+export interface ReportRetries {
+  first_attempt_delivered: number;
+  ever_deferred: number;
+  deferral_events: number;
 }
 export interface ReportProviderRow extends ReportCounts {
   provider: string;
@@ -1205,6 +1219,7 @@ export interface DomainReport {
   period_start: string;
   period_end: string;
   core: ReportCounts;
+  retries: ReportRetries;
   providers: ReportProviderRow[] | null;
   score?: ReportScore;
   placement?: ReportPlacementRow[] | null;
@@ -1268,6 +1283,7 @@ export interface TenantSummary {
   period_start: string;
   period_end: string;
   overall: ReportCounts;
+  retries: ReportRetries;
   providers: ReportProviderRow[] | null;
   top_domains: SummaryDomainRow[] | null;
 }
@@ -1296,6 +1312,10 @@ export interface DeliveryOutcomes {
   first_attempt_delivered: number;
   delivered_final: number;
   permanently_failed: number;
+  // The bounced/rejected split of permanently_failed. delivered_final + still_retrying
+  // + bounced + rejected === messages, so the four can be drawn as a part-to-whole.
+  bounced: number;
+  rejected: number;
   still_retrying: number;
   ever_deferred: number;
   deferral_events: number;

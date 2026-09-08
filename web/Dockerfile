@@ -11,8 +11,14 @@ RUN npm ci
 COPY . .
 ARG NEXT_PUBLIC_API_BASE=http://localhost:8080
 ARG NEXT_PUBLIC_API_TOKEN=
+# The build identity shown in the masthead and compared against /version to offer a
+# reload after a deploy (see web/next.config.mjs). The build context is web/ alone, so
+# there is no .git to read here — pass the commit in. Empty falls back to a timestamp,
+# which still changes per build but says nothing about what is deployed.
+ARG MXS_BUILD_ID=
 ENV NEXT_PUBLIC_API_BASE=$NEXT_PUBLIC_API_BASE \
     NEXT_PUBLIC_API_TOKEN=$NEXT_PUBLIC_API_TOKEN \
+    MXS_BUILD_ID=$MXS_BUILD_ID \
     NEXT_TELEMETRY_DISABLED=1
 RUN npm run build
 

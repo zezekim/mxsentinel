@@ -4,6 +4,7 @@ import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useEffect, useState } from "react";
 import NavLinks from "@/components/NavLinks";
+import { UpdateBanner, VersionChip, useVersionWatch } from "@/components/VersionWatch";
 import {
   BrandMark,
   crumbsFor,
@@ -37,6 +38,10 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
   const isBare =
     !!pathname &&
     BARE_ROUTES.some((r) => pathname === r || pathname.startsWith(r + "/"));
+
+  // Watches for a deploy landing under a tab that is already open. Runs on every shell
+  // route, including before sign-in resolves — it needs no token.
+  const version = useVersionWatch();
 
   const [user, setUser] = useState<Me | null>(null);
   // null until known. Seeded from the cached login role so role-gated navigation settles
@@ -103,20 +108,23 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
           </Link>
 
           <div className="masthead-utility">
-            {user && (
-              <dl className="utility-meta">
-                <div>
-                  <dt>Role</dt>
-                  <dd>{user.role.toUpperCase()}</dd>
-                </div>
-                <div>
-                  <dt>Tenant</dt>
-                  <dd className="mono" title={user.tenant_id}>
-                    {shortId(user.tenant_id)}
-                  </dd>
-                </div>
-              </dl>
-            )}
+            <dl className="utility-meta">
+              {user && (
+                <>
+                  <div>
+                    <dt>Role</dt>
+                    <dd>{user.role.toUpperCase()}</dd>
+                  </div>
+                  <div>
+                    <dt>Tenant</dt>
+                    <dd className="mono" title={user.tenant_id}>
+                      {shortId(user.tenant_id)}
+                    </dd>
+                  </div>
+                </>
+              )}
+              <VersionChip state={version} />
+            </dl>
             <button
               type="button"
               className="btn-signout"
@@ -127,6 +135,8 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
           </div>
         </div>
       </header>
+
+      <UpdateBanner state={version} />
 
       <div className="app-body">
         <aside className="sidebar">

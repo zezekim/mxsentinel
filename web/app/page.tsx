@@ -1,40 +1,55 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
-import Link from "next/link";
+import { useEffect, useMemo, useState } from "react";
 import {
-  apiGet,
   getDeliveryOutcomes,
   getSummary,
   getTimeseries,
-  listIncidents,
+  getRole,
   type DeliveryOutcomes,
-  type DomainsResponse,
-  type DomainSummary,
   type Granularity,
-  type Incident,
-  type OverallStatus,
-  type ReportProviderRow,
   type SeriesPoint,
   type TenantSummary,
-  getRole,
 } from "@/lib/api";
 import { routeHiddenFor } from "@/components/nav-config";
-import Badge from "@/components/Badge";
-import LoadingError from "@/components/LoadingError";
 import {
   BarList,
   Legend,
   OUTCOME_KEYS,
   OUTCOME_LABEL,
-  ProviderBars,
   RateChart,
   TrendChart,
   fmtInt,
   fmtPct,
 } from "@/components/charts";
+import { Band, Panel, usePanel } from "@/components/overview/Panel";
+import { CommandStrip } from "@/components/overview/CommandStrip";
+import {
+  BounceCategoryPanel,
+  MessageFatePanel,
+  PlacementPanel,
+  ProviderMixPanel,
+  RejectionReasonsPanel,
+  RetryPressurePanel,
+  type Period,
+} from "@/components/overview/DeliveryPanels";
+import {
+  AuthenticationPanel,
+  DmarcSourcesPanel,
+  DmarcTrendPanel,
+  ReputationPanel,
+} from "@/components/overview/AuthPanels";
+import {
+  BlocklistPanel,
+  CredentialPanel,
+  DomainBoardPanel,
+  IncidentsPanel,
+  ProbePanel,
+  VelocityPanel,
+} from "@/components/overview/InfraPanels";
 
 const RANGES = [
+  { key: "24h", label: "24 hours", days: 1 },
   { key: "7d", label: "7 days", days: 7 },
   { key: "30d", label: "30 days", days: 30 },
   { key: "90d", label: "90 days", days: 90 },
@@ -42,100 +57,53 @@ const RANGES = [
 
 type RangeKey = (typeof RANGES)[number]["key"];
 
+// Routes the board links out to. A viewer session cannot open several of them, so the
+// links are resolved once against the role rather than per panel.
+const LINKED_ROUTES = [
+  "/domains",
+  "/dmarc",
+  "/reputation",
+  "/ip-health",
+  "/smtp-probes",
+  "/auth-security",
+  "/velocity",
+  "/inbox-placement",
+  "/suppression",
+  "/messages",
+] as const;
+
 export default function OverviewPage() {
   const [range, setRange] = useState<RangeKey>("30d");
-
-  const [summary, setSummary] = useState<TenantSummary | null>(null);
-  const [outcomes, setOutcomes] = useState<DeliveryOutcomes | null>(null);
-  const [points, setPoints] = useState<SeriesPoint[]>([]);
-  const [granularity, setGranularity] = useState<Granularity>("day");
-  const [domains, setDomains] = useState<DomainSummary[]>([]);
-  const [incidents, setIncidents] = useState<Incident[]>([]);
-
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
-  const [showTable, setShowTable] = useState(false);
-  // Viewers cannot open /domains, so the health card links nowhere for them. Starts
-  // false so a viewer never sees a live link flash in before the role is read.
-  const [canOpenDomains, setCanOpenDomains] = useState(false);
+  const [visible, setVisible] = useState<Record<string, boolean>>({});
 
   useEffect(() => {
-    const cached = getRole();
-    if (cached) setCanOpenDomains(!routeHiddenFor(cached, "/domains"));
+    const role = getRole();
+    const next: Record<string, boolean> = {};
+    for (const r of LINKED_ROUTES) next[r] = !routeHiddenFor(role, r);
+    setVisible(next);
   }, []);
 
-  const period = useMemo(() => {
+  // One filter row scopes the whole board. Panels whose endpoint takes a fixed window
+  // rather than a range say so in their own note.
+  const period: Period = useMemo(() => {
     const days = RANGES.find((r) => r.key === range)?.days ?? 30;
     const until = new Date();
     const since = new Date(until.getTime() - days * 86400000);
-    return { since: since.toISOString(), until: until.toISOString() };
+    return { since: since.toISOString(), until: until.toISOString(), days };
   }, [range]);
 
-  const load = useCallback(() => {
-    setLoading(true);
-    setError(null);
-    // The four panels are independent; fetch together so one slow call doesn't
-    // stagger the page in.
-    return Promise.all([
-      getSummary(period.since, period.until, 8),
-      getTimeseries(period.since, period.until),
-      getDeliveryOutcomes(period.since, period.until),
-      apiGet<DomainsResponse>("/v1/domains"),
-      listIncidents({ status: "open", limit: 6 }),
-    ])
-      .then(([s, ts, oc, d, inc]) => {
-        setSummary(s.summary);
-        setPoints(ts.points);
-        setGranularity(ts.granularity);
-        setOutcomes(oc);
-        setDomains(d.domains);
-        setIncidents(inc.incidents);
-      })
-      .catch((e: unknown) => setError(e instanceof Error ? e.message : String(e)))
-      .finally(() => setLoading(false));
-  }, [period]);
-
-  useEffect(() => {
-    load();
-  }, [load]);
-
-  const overall = summary?.overall;
-  const rate = overall && overall.total > 0 ? overall.delivered / overall.total : 0;
-
-  const health = useMemo(() => {
-    const counts: Record<string, number> = { healthy: 0, warning: 0, critical: 0, unknown: 0 };
-    for (const d of domains) counts[d.overall] = (counts[d.overall] ?? 0) + 1;
-    return counts;
-  }, [domains]);
-
-  // The summary can return the same provider name more than once: the report builder
-  // relabels a blank provider as "other", which collides with the literal "other" the
-  // classifier already emits. Merge by name so the bar chart shows one row per provider
-  // (and so React doesn't get duplicate keys).
-  const providers: ReportProviderRow[] = useMemo(() => {
-    const merged = new Map<string, ReportProviderRow>();
-    for (const p of summary?.providers ?? []) {
-      const prev = merged.get(p.provider);
-      if (prev) {
-        prev.delivered += p.delivered;
-        prev.deferred += p.deferred;
-        prev.bounced += p.bounced;
-        prev.rejected += p.rejected;
-        prev.total += p.total;
-      } else {
-        merged.set(p.provider, { ...p });
-      }
-    }
-    return [...merged.values()]
-      .filter((p) => p.total > 0)
-      .sort((a, b) => b.total - a.total)
-      .slice(0, 8);
-  }, [summary]);
+  const can = (route: string) => visible[route] ?? false;
 
   return (
     <>
       <div className="page-header">
-        <h1 className="page-title">Overview</h1>
+        <div>
+          <h1 className="page-title">Operations board</h1>
+          <p className="page-sub">
+            Every signal MX Sentinel collects for this tenant, on one screen. Headline
+            figures count messages; the trend charts count delivery attempts, and say so.
+          </p>
+        </div>
         <div className="range-tabs" role="group" aria-label="Time range">
           {RANGES.map((r) => (
             <button
@@ -151,88 +119,119 @@ export default function OverviewPage() {
         </div>
       </div>
 
-      <LoadingError loading={loading} error={error} />
+      <CommandStrip period={period} />
 
-      {!loading && !error && summary && (
-        <>
-          {/* Headline figures are per MESSAGE. The event-level numbers (further down)
-              count delivery attempts, and retries make those look far worse than the
-              share of mail that actually arrives — so the two are never mixed in one
-              row, and each says which it is. */}
-          <div className="stat-cards">
-            <div className="stat-card">
-              <div className="label">Messages sent</div>
-              <div className="value">{fmtInt(outcomes?.messages ?? 0)}</div>
-              <div className="sub">last {RANGES.find((r) => r.key === range)?.label}</div>
-            </div>
-            <div className="stat-card is-primary">
-              <div className="label">Final delivery</div>
-              <div className="value">{fmtPct(outcomes?.final_delivery_rate ?? 0)}</div>
-              <div className="sub">
-                {fmtInt(outcomes?.delivered_final ?? 0)} messages reached the recipient
-              </div>
-            </div>
-            <div className="stat-card">
-              <div className="label">First attempt</div>
-              <div className="value">{fmtPct(outcomes?.first_attempt_rate ?? 0)}</div>
-              <div className="sub">
-                {fmtInt(outcomes?.first_attempt_delivered ?? 0)} delivered without a retry
-              </div>
-            </div>
-            <div className="stat-card">
-              <div className="label">Permanently failed</div>
-              <div className="value">{fmtInt(outcomes?.permanently_failed ?? 0)}</div>
-              <div className="sub">
-                {fmtPct(outcomes?.permanent_failure_rate ?? 0)} of messages · bounced or rejected
-              </div>
-            </div>
-            <div className="stat-card">
-              <div className="label">Still retrying</div>
-              <div className="value">{fmtInt(outcomes?.still_retrying ?? 0)}</div>
-              <div className="sub">deferred, not yet resolved</div>
-            </div>
-            <div className="stat-card">
-              <div className="label">Domains</div>
-              <div className="value">{fmtInt(domains.length)}</div>
-              <div className="sub">
-                {health.critical > 0
-                  ? `${health.critical} critical`
-                  : health.warning > 0
-                    ? `${health.warning} warning`
-                    : "all healthy"}
-              </div>
-            </div>
+      <Band
+        title="Delivery"
+        note="How much mail got through, and what it cost in retries."
+      >
+        <MessageFatePanel period={period} />
+        <RetryPressurePanel period={period} />
+        <ProviderMixPanel period={period} />
+        <PlacementPanel canOpen={can("/inbox-placement")} />
+      </Band>
+
+      <TrafficPanel period={period} range={range} />
+
+      <Band title="Domains" note="DNS posture, health score and volume, joined per sending domain.">
+        <DomainBoardPanel period={period} canOpen={can("/domains")} />
+        <TopDomainsPanel period={period} />
+      </Band>
+
+      <Band
+        title="Authentication"
+        note="What receivers report back about mail claiming to be from your domains. Counts are the messages named in DMARC aggregate reports."
+      >
+        <AuthenticationPanel period={period} canOpen={can("/dmarc")} />
+        <DmarcTrendPanel period={period} canOpen={can("/dmarc")} />
+        <DmarcSourcesPanel period={period} canOpen={can("/dmarc")} />
+        <ReputationPanel canOpen={can("/reputation")} />
+      </Band>
+
+      <Band title="Failures" note="Why mail was refused, and what it did to the suppression list.">
+        <RejectionReasonsPanel period={period} canOpen={can("/messages")} />
+        <BounceCategoryPanel period={period} canOpen={can("/suppression")} />
+      </Band>
+
+      <Band title="Infrastructure & security" note="The relay itself, and who is using it.">
+        <BlocklistPanel canOpen={can("/ip-health")} />
+        <ProbePanel canOpen={can("/smtp-probes")} />
+        <CredentialPanel canOpen={can("/auth-security")} />
+        <VelocityPanel canOpen={can("/velocity")} />
+        <IncidentsPanel />
+      </Band>
+    </>
+  );
+}
+
+// ─── Traffic (attempt-level) ──────────────────────────────────────────────────
+
+interface TrafficData {
+  points: SeriesPoint[];
+  granularity: Granularity;
+  outcomes: DeliveryOutcomes | null;
+}
+
+// The one attempt-level view on the board, kept full width and labelled loudly. Every
+// other panel counts messages; mixing the two silently is the mistake this page exists
+// to avoid.
+function TrafficPanel({ period, range }: { period: Period; range: RangeKey }) {
+  const [showTable, setShowTable] = useState(false);
+  const state = usePanel<TrafficData>(async () => {
+    const [ts, oc] = await Promise.allSettled([
+      getTimeseries(period.since, period.until),
+      getDeliveryOutcomes(period.since, period.until),
+    ]);
+    if (ts.status === "rejected") throw ts.reason;
+    return {
+      points: ts.value.points,
+      granularity: ts.value.granularity,
+      outcomes: oc.status === "fulfilled" ? oc.value : null,
+    };
+  }, [period.since, period.until]);
+
+  const { data } = state;
+  const attemptRate = useMemo(() => {
+    if (!data) return 0;
+    let delivered = 0;
+    let total = 0;
+    for (const p of data.points) {
+      delivered += p.delivered;
+      total += p.total;
+    }
+    return total > 0 ? delivered / total : 0;
+  }, [data]);
+
+  const label = RANGES.find((r) => r.key === range)?.label ?? "";
+
+  return (
+    <>
+      <div className="band-head">
+        <h2 className="band-title">Traffic</h2>
+        <p className="band-note">
+          Delivery <em>attempts</em> over the last {label} — a retried message appears once
+          per attempt. This is the only attempt-level view on the board.
+        </p>
+      </div>
+
+      <section className="card panel panel-wide" aria-busy={state.loading}>
+        <div className="card-header">
+          <h2>Delivery attempts by outcome</h2>
+          <div className="chart-header-tools">
+            <Legend keys={OUTCOME_KEYS} />
+            {data && (
+              <button type="button" className="btn btn-ghost btn-sm" onClick={() => setShowTable((v) => !v)}>
+                {showTable ? "Chart" : "Table"}
+              </button>
+            )}
           </div>
-
-          {outcomes && outcomes.ever_deferred > 0 && (
-            <div className="metric-note">
-              <strong>Messages vs delivery attempts.</strong> The charts below count
-              delivery <em>attempts</em>, not messages. A deferred message is retried
-              until it delivers or hard-fails, so a small number of stuck messages
-              produce a large number of events: in this period{" "}
-              <strong>{fmtInt(outcomes.ever_deferred)}</strong> messages
-              {" "}({fmtPct(outcomes.ever_deferred / Math.max(1, outcomes.messages), 1)} of
-              the total) generated{" "}
-              <strong>{fmtInt(outcomes.deferral_events)}</strong> deferral events —
-              about {Math.round(outcomes.deferral_events / Math.max(1, outcomes.ever_deferred))}{" "}
-              retries each. That is why the attempt-level delivered share
-              ({fmtPct(rate)}) is far below the {fmtPct(outcomes.final_delivery_rate)} of
-              messages that actually got through.
-            </div>
-          )}
-
-          <div className="card chart-card">
-            <div className="card-header">
-              <h2>Delivery attempts by outcome</h2>
-              <div className="chart-header-tools">
-                <Legend keys={OUTCOME_KEYS} />
-                <button type="button" className="btn btn-ghost btn-sm" onClick={() => setShowTable((v) => !v)}>
-                  {showTable ? "Show chart" : "Show table"}
-                </button>
-              </div>
-            </div>
-            <div className="card-body">
-              {points.length === 0 ? (
+        </div>
+        <div className="card-body">
+          {state.error && !data && <p className="panel-msg is-error">{state.error}</p>}
+          {!data && state.loading && <p className="panel-msg">Loading…</p>}
+          {data && (
+            <div className={state.loading ? "panel-stale" : undefined}>
+              {data.points.length === 0 ? (
                 <p className="no-results">No delivery attempts in this period.</p>
               ) : showTable ? (
                 <div className="table-wrap">
@@ -248,7 +247,7 @@ export default function OverviewPage() {
                       </tr>
                     </thead>
                     <tbody>
-                      {points.map((p) => (
+                      {data.points.map((p) => (
                         <tr key={p.bucket}>
                           <td style={{ whiteSpace: "nowrap" }}>{new Date(p.bucket).toLocaleString()}</td>
                           {OUTCOME_KEYS.map((k) => (
@@ -263,117 +262,78 @@ export default function OverviewPage() {
                 </div>
               ) : (
                 <>
-                  <TrendChart points={points} granularity={granularity} />
+                  <TrendChart points={data.points} granularity={data.granularity} />
+                  <RateChart points={data.points} granularity={data.granularity} />
                   <p className="chart-note">
-                    One bar per {granularity === "day" ? "day" : granularity === "hour" ? "hour" : "5 minutes"}, counting
-                    delivery <em>attempts</em> — a retried message appears once per attempt.
+                    One bar per {data.granularity === "day" ? "day" : data.granularity === "hour" ? "hour" : "5 minutes"}.
                     Periods with no traffic are omitted rather than drawn as zero.
                   </p>
                 </>
               )}
-            </div>
-          </div>
 
-          {points.length > 0 && !showTable && (
-            <div className="card chart-card">
-              <div className="card-header">
-                <h2>Attempt success rate</h2>
-              </div>
-              <div className="card-body">
-                <RateChart points={points} granularity={granularity} />
-              </div>
+              {data.outcomes && data.outcomes.ever_deferred > 0 && !showTable && (
+                <div className="metric-note">
+                  <strong>Why this reads worse than the headline.</strong>{" "}
+                  <strong>{fmtInt(data.outcomes.ever_deferred)}</strong> messages
+                  {" "}({fmtPct(data.outcomes.ever_deferred / Math.max(1, data.outcomes.messages), 1)} of
+                  the total) generated <strong>{fmtInt(data.outcomes.deferral_events)}</strong>{" "}
+                  deferral events — about{" "}
+                  {Math.round(data.outcomes.deferral_events / Math.max(1, data.outcomes.ever_deferred))}{" "}
+                  retries each. That is why the attempt-level delivered share
+                  ({fmtPct(attemptRate)}) sits below the {fmtPct(data.outcomes.final_delivery_rate)} of
+                  messages that actually got through.
+                </div>
+              )}
             </div>
           )}
-
-          <div className="overview-grid">
-            <div className="card">
-              <div className="card-header">
-                <h2>Attempts by receiving provider</h2>
-                <Legend keys={OUTCOME_KEYS} />
-              </div>
-              <div className="card-body">
-                {providers.length === 0 ? (
-                  <p className="no-results">No provider data in this period.</p>
-                ) : (
-                  <ProviderBars rows={providers} />
-                )}
-              </div>
-            </div>
-
-            <div className="card">
-              <div className="card-header">
-                <h2>Top sending domains</h2>
-              </div>
-              <div className="card-body">
-                {!summary.top_domains?.length ? (
-                  <p className="no-results">No sending domains in this period.</p>
-                ) : (
-                  <BarList
-                    rows={summary.top_domains.map((d) => ({
-                      label: d.domain,
-                      value: d.total,
-                      sub: d.total > 0 ? fmtPct(d.delivered / d.total, 0) : undefined,
-                    }))}
-                  />
-                )}
-              </div>
-            </div>
-
-            <div className="card">
-              <div className="card-header">
-                <h2>Domain health</h2>
-                {canOpenDomains && (
-                  <Link href="/domains" className="linklike">All domains →</Link>
-                )}
-              </div>
-              <div className="card-body">
-                {domains.length === 0 ? (
-                  <p className="no-results">No domains configured yet.</p>
-                ) : (
-                  <ul className="health-list">
-                    {domains.slice(0, 8).map((d) => (
-                      <li key={d.id}>
-                        {canOpenDomains ? (
-                          <Link href={`/domains/${d.id}`}>{d.name}</Link>
-                        ) : (
-                          <span>{d.name}</span>
-                        )}
-                        <Badge kind="status" value={d.overall as OverallStatus} />
-                      </li>
-                    ))}
-                  </ul>
-                )}
-              </div>
-            </div>
-
-            <div className="card">
-              <div className="card-header">
-                <h2>Open incidents</h2>
-                <Link href="/incidents" className="linklike">All incidents →</Link>
-              </div>
-              <div className="card-body">
-                {incidents.length === 0 ? (
-                  <p className="no-results">No open incidents.</p>
-                ) : (
-                  <ul className="incident-list">
-                    {incidents.map((i) => (
-                      <li key={i.id}>
-                        <span className={`sev-dot sev-${i.severity}`} aria-hidden="true" />
-                        <div>
-                          <Link href="/incidents">{i.title}</Link>
-                          <div className="incident-meta">
-                            {i.domain || "—"} · {new Date(i.created_at).toLocaleString()}
-                          </div>
-                        </div>
-                      </li>
-                    ))}
-                  </ul>
-                )}
-              </div>
-            </div>
-          </div>
-        </>
-      )}
+        </div>
+      </section>
     </>
+  );
+}
+
+// ─── Top sending domains ──────────────────────────────────────────────────────
+
+function TopDomainsPanel({ period }: { period: Period }) {
+  const state = usePanel<TenantSummary>(
+    () => getSummary(period.since, period.until, 10).then((r) => r.summary),
+    [period.since, period.until],
+  );
+
+  return (
+    <Panel
+      title="Top sending domains"
+      state={state}
+      isEmpty={(d) => (d.top_domains ?? []).length === 0}
+      empty="No sending domains in this period."
+      tools={<span className="unit-note">messages</span>}
+      table={(d) => (
+        <table className="mini-table">
+          <thead>
+            <tr><th>Domain</th><th>Messages</th><th>Delivered</th><th>Failed</th></tr>
+          </thead>
+          <tbody>
+            {(d.top_domains ?? []).map((r) => (
+              <tr key={r.domain}>
+                <td>{r.domain}</td>
+                <td className="num">{fmtInt(r.total)}</td>
+                <td className="num">{fmtPct(r.delivered / Math.max(1, r.total), 1)}</td>
+                <td className="num">{fmtInt(r.bounced + r.rejected)}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      )}
+    >
+      {(d) => (
+        <BarList
+          rows={(d.top_domains ?? []).map((r) => ({
+            label: r.domain,
+            value: r.total,
+            sub: r.total > 0 ? fmtPct(r.delivered / r.total, 0) : undefined,
+          }))}
+        />
+      )}
+    </Panel>
   );
 }
