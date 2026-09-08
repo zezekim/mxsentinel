@@ -301,6 +301,13 @@ services:
   rbld:
     <<: *app
     command: ["/usr/local/bin/rbld"]
+    # Point DNSBL lookups at the host's local recursive resolver (unbound, bound to the
+    # docker bridge gateway) instead of the container's default DNS. Spamhaus and friends
+    # block/rate-limit queries relayed through a public forwarder (1.1.1.1, 8.8.8.8, etc.) —
+    # see docs/deploy-relay.md and the comment above. Must match the actual bridge gateway;
+    # verify with `docker network inspect <network> --format '{{range .IPAM.Config}}{{.Gateway}}{{end}}'`.
+    dns:
+      - "${RBL_RESOLVER_IP:-172.18.0.1}"
     environment:
       <<: *app-env
       RELAY_EGRESS_IPS: "${RELAY_EGRESS_IPS:-}"

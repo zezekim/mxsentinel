@@ -52,7 +52,7 @@ func (s *Store) Upsert(ctx context.Context, l Listing, checkedAt time.Time) (tra
 
 	const write = `
 INSERT INTO ip_blocklist_status (ip, zone, listed, reason, checked_at, listed_since)
-VALUES ($1, $2, $3, NULLIF($4,''), $5, CASE WHEN $3 THEN $5 ELSE NULL END)
+VALUES ($1, $2, $3, NULLIF($4,''), $5::timestamptz, CASE WHEN $3 THEN $5::timestamptz ELSE NULL END)
 ON CONFLICT (ip, zone) DO UPDATE SET
     listed       = EXCLUDED.listed,
     reason       = CASE WHEN EXCLUDED.listed THEN EXCLUDED.reason ELSE NULL END,
