@@ -2805,3 +2805,60 @@ table a:hover {
 }
 
 .panel > .card-header .chart-header-tools { margin-left: auto; }
+
+/* ============================================================
+   34. Build version & update prompt
+   ============================================================ */
+
+/* The masthead build chip. Shares the utility-meta divider treatment; the stale state
+   is named in text, never carried by the amber alone. */
+.version-chip.is-stale dd { color: var(--focus); }
+
+.version-flag {
+  display: block;
+  font-family: var(--font);
+  font-size: 0.6rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.07em;
+  color: var(--focus);
+}
+
+/* Sits directly under the masthead, above the whole shell, so it is unmissable without
+   covering anything or moving the page under the pointer. */
+.update-banner {
+  background: var(--blue-bg);
+  border-bottom: 1px solid var(--blue-line);
+  box-shadow: inset 0 3px 0 var(--brand);
+}
+
+.update-banner-inner {
+  max-width: var(--shell-max, 100%);
+  margin: 0 auto;
+  padding: 0.7rem 1.5rem;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  flex-wrap: wrap;
+}
+
+.update-banner p {
+  margin: 0;
+  font-size: 0.85rem;
+  color: var(--blue-text);
+}
+
+.update-banner strong { color: var(--blue-text); }
+
+.update-banner .mono {
+  font-family: var(--font-mono);
+  font-size: 0.8rem;
+}
+
+.update-banner-actions {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  flex-shrink: 0;
+}

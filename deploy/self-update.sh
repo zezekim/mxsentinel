@@ -78,7 +78,13 @@ http_ok() { # http_ok <url> -> 0 if it returns HTTP 200
 }
 
 deploy() { # rebuild + (re)start the stack; migrate runs automatically before daemons
-	log "building + starting stack (profiles: $PROFILES_RAW)…"
+	# The commit being deployed is baked into the dashboard bundle as its build id. It is
+	# what the masthead shows, and what a tab left open across this deploy compares itself
+	# against to offer a reload. Taken from the working tree at this moment, which is the
+	# commit we just checked out — and on a rollback, the commit we rolled back to.
+	MXS_BUILD_ID="$(git -C "$REPO_ROOT" rev-parse --short=7 HEAD 2>/dev/null || echo "")"
+	export MXS_BUILD_ID
+	log "building + starting stack (profiles: $PROFILES_RAW, build ${MXS_BUILD_ID:-unknown})…"
 	"${COMPOSE[@]}" "${PROFILE_FLAGS[@]}" up -d --build
 }
 
