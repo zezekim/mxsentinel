@@ -45,6 +45,9 @@ type ClientRecord struct {
 }
 
 // AccountMetrics holds email metrics for one billing period for one cPanel account.
+// The counts are MESSAGES (see clickhouse.MessageOutcomes): Delivered means "reached the
+// recipient on some attempt" and Deferred means "still retrying", so they agree with the
+// dashboard and with ReportText.
 type AccountMetrics struct {
 	CpanelUsername string
 	PrimaryDomain  string
@@ -193,8 +196,10 @@ func (c *Client) PushMetrics(ctx context.Context, metrics []AccountMetrics) (int
 			m.PeriodStart.UTC().Format("2006-01-02"),
 			m.PeriodEnd.UTC().Format("2006-01-02"),
 		)
+		// Counts are messages, not delivery attempts, matching ReportText and the
+		// dashboard — said out loud so the line item can't be misread as attempts.
 		description := fmt.Sprintf(
-			"MX Sentinel Email Report %s | %s | Delivered=%d Bounced=%d Rejected=%d Total=%d",
+			"MX Sentinel Email Report %s | %s | messages: Delivered=%d Bounced=%d Rejected=%d Total=%d",
 			period, m.CpanelUsername, m.Delivered, m.Bounced, m.Rejected, m.Total,
 		)
 

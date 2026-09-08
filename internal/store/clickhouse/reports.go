@@ -6,44 +6,51 @@ import (
 	"time"
 )
 
-// ProviderFromDomainStat is per-receiver-provider outcome counts for mail SENT FROM one domain,
-// used by the deliverability report to show where a customer's mail lands (Gmail vs Microsoft
-// vs Yahoo …). Grouped by the recipient provider, filtered to one from_domain.
-type ProviderFromDomainStat struct {
-	Provider  string
-	Delivered uint64
-	Deferred  uint64
-	Bounced   uint64
-	Rejected  uint64
-	Total     uint64
+// ProviderOutcomes is one receiving provider's share of the mail, counted in MESSAGES
+// (see MessageOutcomes). Used by the deliverability report to show where a customer's
+// mail lands — Gmail vs Microsoft vs Yahoo — on the same basis as the headline figures.
+//
+// A message attempted at two providers counts once against each: the grouping key is
+// (message, provider), so per-provider totals can sum to slightly more than the tenant
+// total. That is inherent to a per-recipient breakdown, not double counting.
+type ProviderOutcomes struct {
+	Provider string
+	MessageOutcomes
 }
 
-// ProviderBreakdownForFromDomain returns per-provider outcome counts for mail sent from the
-// given from_domain in the window, most-volume first.
-func (s *Store) ProviderBreakdownForFromDomain(ctx context.Context, tenantID, fromDomain string, since, until time.Time) ([]ProviderFromDomainStat, error) {
-	const q = `
-SELECT
-    provider,
-    countIf(event_type = 'delivered') AS delivered,
-    countIf(event_type = 'deferred')  AS deferred,
-    countIf(event_type = 'bounced')   AS bounced,
-    countIf(event_type = 'rejected')  AS rejected,
-    count()                           AS total
-FROM mxsentinel.smtp_events
-WHERE tenant_id = ? AND from_domain = ? AND event_time >= ? AND event_time <= ?
+// MessageOutcomesByProvider returns per-provider message outcomes for the window,
+// most-volume first. fromDomain scopes the result to one sending domain; "" means the
+// whole tenant.
+func (s *Store) MessageOutcomesByProvider(ctx context.Context, tenantID, fromDomain string, since, until time.Time) ([]ProviderOutcomes, error) {
+	where, args := messageOutcomeFilter(tenantID, since, until)
+	if fromDomain != "" {
+		where += " AND from_domain = ?"
+		args = append(args, fromDomain)
+	}
+
+	query := fmt.Sprintf(`
+WITH per_msg AS (
+	SELECT queue_id, provider,%s
+	FROM smtp_events
+	WHERE %s
+	GROUP BY queue_id, provider
+)
+SELECT provider,%s
+FROM per_msg
 GROUP BY provider
-ORDER BY total DESC`
-	rows, err := s.conn.Query(ctx, q, tenantID, fromDomain, since, until)
+ORDER BY messages DESC`, perMessageAggregates, where, messageOutcomeProjection)
+
+	rows, err := s.conn.Query(ctx, query, args...)
 	if err != nil {
-		return nil, fmt.Errorf("clickhouse ProviderBreakdownForFromDomain: %w", err)
+		return nil, fmt.Errorf("clickhouse MessageOutcomesByProvider: %w", err)
 	}
 	defer rows.Close()
 
-	var out []ProviderFromDomainStat
+	var out []ProviderOutcomes
 	for rows.Next() {
-		var p ProviderFromDomainStat
-		if err := rows.Scan(&p.Provider, &p.Delivered, &p.Deferred, &p.Bounced, &p.Rejected, &p.Total); err != nil {
-			return nil, fmt.Errorf("clickhouse ProviderBreakdownForFromDomain scan: %w", err)
+		var p ProviderOutcomes
+		if err := scanMessageOutcomes(rows, &p.MessageOutcomes, &p.Provider); err != nil {
+			return nil, fmt.Errorf("clickhouse MessageOutcomesByProvider scan: %w", err)
 		}
 		if p.Provider == "" {
 			p.Provider = "other"

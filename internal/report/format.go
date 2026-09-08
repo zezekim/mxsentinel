@@ -32,6 +32,10 @@ func commas(n uint64) string {
 
 // Text renders the report as a plain-text block suitable for pasting into a report or a WHMCS
 // client field. It is deterministic and self-contained (no external formatting).
+//
+// Every figure is a message count, matching the dashboard overview, and the labels say so:
+// a customer who reads "Delivered 96.4%" here sees the same number under "Final delivery"
+// on the overview.
 func (r DomainReport) Text() string {
 	var b strings.Builder
 	period := fmt.Sprintf("%s to %s",
@@ -49,16 +53,23 @@ func (r DomainReport) Text() string {
 		b.WriteString("No mail sent from this domain in the period.\n")
 		return b.String()
 	}
-	fmt.Fprintf(&b, "Sent %s   Delivered %s (%.1f%%)   Bounced %s (%.1f%%)   Deferred %s (%.1f%%)   Rejected %s (%.1f%%)\n",
+	fmt.Fprintf(&b, "Messages %s   Delivered %s (%.1f%%)   Bounced %s (%.1f%%)   Rejected %s (%.1f%%)   Still retrying %s (%.1f%%)\n",
 		commas(c.Total),
 		commas(c.Delivered), c.DeliveredPct(),
 		commas(c.Bounced), c.BouncedPct(),
-		commas(c.Deferred), c.DeferredPct(),
 		commas(c.Rejected), c.RejectedPct(),
+		commas(c.Deferred), c.DeferredPct(),
 	)
+	fmt.Fprintf(&b, "Delivered on the first attempt: %s (%.1f%%)\n",
+		commas(r.Retries.FirstAttemptDelivered), r.Retries.FirstAttemptPct(c.Total))
+	if r.Retries.EverDeferred > 0 {
+		fmt.Fprintf(&b, "%s messages (%.1f%%) were retried before resolving — %s deferral events, about %.0f retries each.\n",
+			commas(r.Retries.EverDeferred), pct(r.Retries.EverDeferred, c.Total),
+			commas(r.Retries.DeferralEvents), r.Retries.AttemptsPerDeferred())
+	}
 
 	if len(r.Providers) > 0 {
-		b.WriteString("\nBy provider\n")
+		b.WriteString("\nBy provider (messages)\n")
 		for _, p := range r.Providers {
 			fmt.Fprintf(&b, "  %-11s %7s   delivered %s (%.1f%%)   bounced %s (%.1f%%)\n",
 				titleProvider(p.Provider), commas(p.Total),
@@ -76,7 +87,8 @@ func (r DomainReport) Text() string {
 		}
 	}
 
-	fmt.Fprintf(&b, "\nGenerated %s UTC\n", time.Now().UTC().Format("2006-01-02 15:04"))
+	b.WriteString("\nCounts are messages, not delivery attempts: a message retried ten times counts once.\n")
+	fmt.Fprintf(&b, "Generated %s UTC\n", time.Now().UTC().Format("2006-01-02 15:04"))
 	return b.String()
 }
 

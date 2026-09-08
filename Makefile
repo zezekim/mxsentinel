@@ -24,6 +24,21 @@ vet: ## go vet
 test: ## Run unit tests (no external services needed)
 	go test ./...
 
+.PHONY: test-integration
+test-integration: ## Run ClickHouse-backed tests against a throwaway server (needs docker)
+	@docker rm -f mxs-test-ch >/dev/null 2>&1 || true
+	docker run -d --name mxs-test-ch -p 127.0.0.1:19000:9000 -p 127.0.0.1:18123:8123 \
+		-e CLICKHOUSE_DB=mxsentinel -e CLICKHOUSE_SKIP_USER_SETUP=1 \
+		clickhouse/clickhouse-server:24.8 >/dev/null
+	@echo "waiting for clickhouse…"
+	@until curl -sf 'http://127.0.0.1:18123/?query=SELECT+1' >/dev/null; do sleep 1; done
+	@for f in migrations/clickhouse/*.sql; do \
+		sed -n '/+goose Up/,/+goose Down/p' $$f | sed '/+goose/d' | \
+		docker exec -i mxs-test-ch clickhouse-client --database mxsentinel --multiquery || exit 1; \
+	done
+	MXS_TEST_CLICKHOUSE_ADDR=127.0.0.1:19000 go test -tags integration ./internal/store/clickhouse/; \
+		status=$$?; docker rm -f mxs-test-ch >/dev/null 2>&1; exit $$status
+
 .PHONY: lint
 lint: ## Run golangci-lint (if installed)
 	@command -v golangci-lint >/dev/null 2>&1 && golangci-lint run || echo "golangci-lint not installed; skipping"

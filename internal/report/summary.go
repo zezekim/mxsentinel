@@ -9,7 +9,7 @@ import (
 	pgstore "github.com/zezekim/mxsentinel/internal/store/postgres"
 )
 
-// DomainRow is one sending domain's counts in the summary (for the top-domains table).
+// DomainRow is one sending domain's message counts in the summary (top-domains table).
 type DomainRow struct {
 	Domain string `json:"domain"`
 	Counts
@@ -18,10 +18,14 @@ type DomainRow struct {
 // SummaryReport is a tenant-wide deliverability overview for a period: overall counts, a
 // per-receiver-provider breakdown, and the highest-volume sending domains (with their rates).
 // It's designed to drop straight into an admin dashboard/report (e.g. a WHMCS report page).
+//
+// Like the rest of the package this is counted in messages, which is what makes Overall
+// identical to the figures on the dashboard overview.
 type SummaryReport struct {
 	PeriodStart time.Time     `json:"period_start"`
 	PeriodEnd   time.Time     `json:"period_end"`
 	Overall     Counts        `json:"overall"`
+	Retries     Retries       `json:"retries"`
 	Providers   []ProviderRow `json:"providers"`
 	TopDomains  []DomainRow   `json:"top_domains"`
 }
@@ -35,25 +39,23 @@ func BuildSummary(ctx context.Context, ch *chstore.Store, _ *pgstore.Store, tena
 	}
 	r := SummaryReport{PeriodStart: since, PeriodEnd: until}
 
-	// Per-provider (and, summed, the overall totals).
-	pv, err := ch.DeliverabilityByProvider(ctx, tenantID, since, until)
+	// Overall totals. Taken from the tenant-wide rollup rather than summed from the
+	// provider rows: a message addressed to two providers is counted once per provider,
+	// so summing those rows would overstate the total.
+	overall, err := ch.DeliveryOutcomes(ctx, tenantID, since, until)
 	if err != nil {
-		return SummaryReport{}, fmt.Errorf("deliverability by provider: %w", err)
+		return SummaryReport{}, fmt.Errorf("delivery outcomes: %w", err)
+	}
+	r.Overall = countsFrom(overall)
+	r.Retries = retriesFrom(overall)
+
+	// Per-receiver-provider breakdown.
+	pv, err := ch.MessageOutcomesByProvider(ctx, tenantID, "", since, until)
+	if err != nil {
+		return SummaryReport{}, fmt.Errorf("message outcomes by provider: %w", err)
 	}
 	for _, p := range pv {
-		name := p.Provider
-		if name == "" {
-			name = "other"
-		}
-		r.Providers = append(r.Providers, ProviderRow{
-			Provider: name,
-			Counts:   Counts{Delivered: p.Delivered, Deferred: p.Deferred, Bounced: p.Bounced, Rejected: p.Rejected, Total: p.Total},
-		})
-		r.Overall.Delivered += p.Delivered
-		r.Overall.Deferred += p.Deferred
-		r.Overall.Bounced += p.Bounced
-		r.Overall.Rejected += p.Rejected
-		r.Overall.Total += p.Total
+		r.Providers = append(r.Providers, ProviderRow{Provider: p.Provider, Counts: countsFrom(p.MessageOutcomes)})
 	}
 
 	// Top sending domains by volume (MetricsByDomain returns rows ordered by total DESC).

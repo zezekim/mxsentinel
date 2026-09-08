@@ -228,6 +228,89 @@ Per-provider outcome counts (Phase 2). `since`/`until` are RFC 3339, optional.
                    "bounced": 3, "rejected": 12, "total": 1000, "delivered_rate": 0.98 } ] }
 ```
 
+## Attempts vs. messages
+
+Two different things can be counted here, and mixing them produces wildly different numbers.
+
+`smtp_events` holds one row per delivery **attempt**. A deferred message is retried until it
+delivers, hard-fails, or ages out, so a handful of stuck messages can contribute hundreds of
+`deferred` rows: a representative 30-day window read **29% delivered by attempt and ~80%
+delivered by message**.
+
+- **Attempt-level** — `/v1/analytics/*`. Answers "how are delivery attempts going right now",
+  which is what you want for spotting a provider throttling you.
+- **Message-level** — `/v1/analytics/delivery-outcomes` and every `/v1/reports/*` endpoint.
+  Answers "how much mail got through", which is what belongs in anything shown to a customer.
+
+Message-level endpoints collapse the event stream to one row per relay queue id, exclude
+`received` events (acceptance into the relay is not a delivery attempt), and bucket each
+message by its final fate. The buckets partition the total exactly:
+
+| Field | Meaning |
+|---|---|
+| `delivered` | reached the recipient on some attempt |
+| `bounced` / `rejected` | gave up permanently, by the last event's type |
+| `deferred` | still being retried — no verdict yet, **not** a failure |
+
+`delivered + bounced + rejected + deferred == total`, so the shares sum to 100%.
+
+### `GET /v1/analytics/delivery-outcomes?since=&until=`
+Tenant-wide message outcomes. Backs the overview's headline cards. Defaults to the last 30 days.
+```json
+{ "messages": 9400, "first_attempt_delivered": 6600, "delivered_final": 7520,
+  "permanently_failed": 380, "still_retrying": 1500,
+  "ever_deferred": 2400, "deferral_events": 280000,
+  "first_attempt_rate": 0.702, "final_delivery_rate": 0.8, "permanent_failure_rate": 0.04,
+  "since": "...", "until": "..." }
+```
+
+### `GET /v1/reports/domain?domain=&since=&until=&format=`
+On-demand per-domain deliverability report: message outcomes, retry context, per-provider
+breakdown, latest health score, and relay-wide seed-list inbox placement — plus a
+ready-to-paste plain-text block. `domain` is required. `since`/`until` accept RFC 3339 or a
+bare `YYYY-MM-DD` date and default to the last 30 days. `format=text` returns just the text
+block (`text/plain`) for curl or copy-paste; the default is JSON.
+
+Sections with no data (no score computed yet, no seed tests run) are omitted rather than
+erroring. This is the block `cpaneld` attaches to the WHMCS client record.
+```json
+{ "report": {
+    "domain": "example.com", "period_start": "...", "period_end": "...",
+    "core": { "delivered": 1234, "deferred": 5, "bounced": 56, "rejected": 2, "total": 1297 },
+    "retries": { "first_attempt_delivered": 1100, "ever_deferred": 140,
+                 "deferral_events": 700 },
+    "providers": [ { "provider": "google", "delivered": 398, "deferred": 1,
+                     "bounced": 2, "rejected": 0, "total": 401 } ],
+    "score": { "score": 82, "grade": "B", "coverage": 0.76, "computed_at": "..." },
+    "placement": [ { "provider": "google", "inbox": 18, "spam": 2,
+                     "missing": 0, "total": 20 } ] },
+  "text": "MX Sentinel — Deliverability Report\n…" }
+```
+
+### `GET /v1/reports/summary?since=&until=&top=`
+Tenant-wide overview for a period in one call: overall message outcomes, retry context, the
+per-receiver-provider split, and the highest-volume sending domains. `top` caps the domain
+table (default 15, max 100). Designed to drop into an external admin report (e.g. a WHMCS
+report page).
+
+`overall` comes from the tenant-wide rollup, not from summing `providers`: a message
+addressed to two providers counts once against each, so the provider rows can total slightly
+more than `overall.total`.
+```json
+{ "summary": {
+    "period_start": "...", "period_end": "...",
+    "overall": { "delivered": 7520, "deferred": 1500, "bounced": 300,
+                 "rejected": 80, "total": 9400 },
+    "retries": { "first_attempt_delivered": 6600, "ever_deferred": 2400,
+                 "deferral_events": 280000 },
+    "providers": [ { "provider": "microsoft", "delivered": 3100, "deferred": 900,
+                     "bounced": 120, "rejected": 30, "total": 4150 } ],
+    "top_domains": [ { "domain": "example.com", "delivered": 1234, "deferred": 5,
+                       "bounced": 56, "rejected": 2, "total": 1297 } ] } }
+```
+
+Both report endpoints require the `read` scope.
+
 ### `GET /v1/analytics/rejections?since=&until=&limit=50`
 Rejected/bounced events grouped and classified into reasons by the correlation engine's
 provider-aware classifier (Phase 2).

@@ -52,6 +52,9 @@ type cpanelDomainJSON struct {
 	DomainType string `json:"domain_type"`
 }
 
+// cpanelMetricsJSON reports MESSAGE counts (see clickhouse.MessageOutcomes), not delivery
+// attempts: deferred means "still retrying, no verdict yet", and the four buckets sum to
+// total. Same basis as /v1/reports/* and the dashboard overview.
 type cpanelMetricsJSON struct {
 	Delivered uint64 `json:"delivered"`
 	Deferred  uint64 `json:"deferred"`
