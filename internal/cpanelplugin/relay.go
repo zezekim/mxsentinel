@@ -292,11 +292,13 @@ func (m *relayManager) DNSRecords(ctx context.Context) ([]DNSRecord, error) {
 	if err != nil {
 		return nil, err
 	}
-	// Relayed mail is DKIM-signed at the cPanel box (see smarthostBlocks in exim.go) using
-	// each domain's own cPanel key under selector `default`, not the relay's `mxs` key. So the
-	// record operators must have live is `default._domainkey.<domain>` — which cPanel manages
-	// automatically when the domain's DNS is local. s.DKIMSelector (the relay-signing selector)
-	// is deliberately not used here.
+	// Relayed mail is DKIM-signed at the cPanel box using each domain's own cPanel key under
+	// selector `default`, not the relay's `mxs` key: routing now goes through cPanel's native
+	// smarthost_routelist (see exim.go), which reuses cPanel's own stock signing path rather
+	// than a bypassing custom transport, so this still holds — verify DKIM after rollout. So
+	// the record operators must have live is `default._domainkey.<domain>` — which cPanel
+	// manages automatically when the domain's DNS is local. s.DKIMSelector (the relay-signing
+	// selector) is deliberately not used here.
 	const selector = "default"
 	policy := s.DMARCPolicy
 	if policy == "" {

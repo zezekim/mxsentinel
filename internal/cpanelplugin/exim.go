@@ -9,23 +9,34 @@ import (
 	"time"
 )
 
-// This file manages cPanel's rebuild-safe Exim overlay (/etc/exim.conf.local) to route
-// outbound mail through the MX Sentinel relay. Correctness here is load-bearing: a bad
-// edit can break outbound mail for every account on the server, so every mutation backs
-// up the file, rebuilds, validates with `exim -bV`, and rolls back on any failure.
-
+// This file drives cPanel's native Smart Host feature (WHM's Exim Configuration Manager,
+// Basic Editor) to route outbound mail through the MX Sentinel relay. Correctness here is
+// load-bearing: a bad edit can break outbound mail for every account on the server, so
+// every mutation backs up both files, rebuilds, validates with `exim -bV`, and rolls back
+// on any failure.
+//
+// Older cPanel builds exposed a free-form "Advanced Editor" overlay (/etc/exim.conf.local)
+// that a plugin could inject router/transport/authenticator blocks into directly. Current
+// cPanel (verified against 11.136) no longer generates or includes that file at all — it
+// was replaced by a handful of first-class smarthost_* keys cPanel's own Basic Editor
+// writes into /etc/exim.conf.localopts (plain tunables) and, for the credential fields
+// specifically, /etc/exim.conf.localopts.shadow (root-only, 0600). buildeximconf reads
+// both and generates /etc/exim.conf itself.
+//
+// One consequence worth flagging: because cPanel now owns the router/transport wiring for
+// the smarthost path, it (not us) is responsible for DKIM signing, TLS enforcement, and
+// long-line handling on relayed mail — we no longer hand-roll a custom transport to control
+// those. This should read as a simplification, but verify DKIM still passes end-to-end
+// after rollout (mxsentinel already has the tooling to check: internal/dns/dkim.go,
+// healthscore).
 const (
-	defaultEximLocalPath = "/etc/exim.conf.local"
+	defaultLocaloptsPath = "/etc/exim.conf.localopts"
+	defaultShadowPath    = "/etc/exim.conf.localopts.shadow"
 
-	// cPanel exim.conf.local section marker tokens. Routers go in POSTMAILCOUNT (not
-	// ROUTERSTART) so cPanel's per-domain hourly mail limits still apply before relaying.
-	markerRouter    = "@POSTMAILCOUNT@"
-	markerTransport = "@TRANSPORTSTART@"
-	markerAuth      = "@AUTH@"
-
-	// Sentinels delimit our managed blocks so they can be removed byte-for-byte.
-	sentinelBegin = "# BEGIN mxsentinel"
-	sentinelEnd   = "# END mxsentinel"
+	keyRoutelist    = "smarthost_routelist"
+	keyAuthRequired = "smarthost_auth_required"
+	keyUsername     = "smarthost_username"
+	keyPassword     = "smarthost_password"
 
 	buildEximConf = "/usr/local/cpanel/scripts/buildeximconf"
 	restartExim   = "/usr/local/cpanel/scripts/restartsrv_exim"
@@ -40,194 +51,146 @@ func execRunner(ctx context.Context, name string, args ...string) ([]byte, error
 	return cmd.CombinedOutput()
 }
 
-// eximManager edits the overlay and drives the cPanel rebuild/validate/restart cycle.
+// eximManager edits cPanel's smarthost_* opts and drives the rebuild/validate/restart
+// cycle.
 type eximManager struct {
-	localPath string
-	run       cmdRunner
+	localoptsPath string
+	shadowPath    string
+	run           cmdRunner
 }
 
 func newEximManager() *eximManager {
-	return &eximManager{localPath: defaultEximLocalPath, run: execRunner}
-}
-
-// smarthostBlocks returns the router/transport/authenticator blocks for the given relay
-// and credential, keyed by the section marker each belongs under.
-func smarthostBlocks(host string, port int, username, password string) map[string]string {
-	router := fmt.Sprintf(`mxsentinel_smarthost:
-  driver = manualroute
-  domains = ! +local_domains
-  transport = mxsentinel_smtp
-  route_list = * %s::%d
-  no_more
-`, host, port)
-
-	// DKIM must be signed here, before the message leaves the cPanel box: routing to this
-	// custom transport bypasses cPanel's stock remote_smtp transport (which is where cPanel
-	// applies its per-domain signing), so if we don't sign, relayed mail arrives unsigned and
-	// never gets dkim=pass.
-	//
-	// We deliberately mirror cPanel's own signing idiom (see remote_smtp in /etc/exim.conf):
-	// dkim_domain resolves via ${perl{get_dkim_domain}}, NOT ${sender_address_domain}. Since
-	// Exim 4.94, envelope-derived values like $sender_address_domain are "tainted" and Exim
-	// refuses to build a filename from them ("Tainted filename … Permission denied" in
-	// exim_paniclog), so the key never opens and signing is silently skipped. cPanel's Perl
-	// helper returns an untainted domain, and $dkim_domain (the resolved option value) is then
-	// safe to interpolate into the key path. An empty return makes signing a no-op.
-	// message_linelength_limit lifts Exim's default 998-byte cap. Mail apps (and cPanel
-	// customers' scripts) routinely emit un-wrapped lines far longer than 998 — the stock
-	// limit hard-bounces them ("message has lines too long for transport") before they ever
-	// reach the relay, even though the relay advertises CHUNKING and accepts them. cPanel's own
-	// remote_smtp doesn't bounce these, so our transport must not either.
-	transport := fmt.Sprintf(`mxsentinel_smtp:
-  driver = smtp
-  hosts_require_auth = %s
-  hosts_require_tls = %s
-  message_linelength_limit = 52428800
-  dkim_domain = ${perl{get_dkim_domain}}
-  dkim_selector = default
-  dkim_private_key = "/var/cpanel/domain_keys/private/${dkim_domain}"
-  dkim_canon = relaxed
-`, host, host)
-
-	// client_send carries the SASL credential inline (as cPanel smarthost guides do).
-	auth := fmt.Sprintf(`mxsentinel_login:
-  driver = plaintext
-  public_name = LOGIN
-  client_send = : %s : %s
-`, username, password)
-
-	return map[string]string{
-		markerRouter:    router,
-		markerTransport: transport,
-		markerAuth:      auth,
+	return &eximManager{
+		localoptsPath: defaultLocaloptsPath,
+		shadowPath:    defaultShadowPath,
+		run:           execRunner,
 	}
 }
 
-// wrap turns a raw config block into a sentinel-delimited region (trailing newline so
-// the region is a whole number of lines, enabling exact removal).
-func wrap(block string) string {
-	return sentinelBegin + "\n" + strings.TrimRight(block, "\n") + "\n" + sentinelEnd + "\n"
+// routelist builds cPanel's smarthost_routelist value. Per cPanel's Basic Editor docs, a
+// leading "*" is required — without it the smarthost silently does not function.
+func routelist(host string, port int) string {
+	return fmt.Sprintf("* %s::%d", host, port)
 }
 
-// insertBlocks inserts each block immediately after its section marker line. It is pure
-// (no I/O) and idempotent: any pre-existing mxsentinel regions are removed first, so
-// re-applying yields the same result. Returns an error if any marker line is absent.
-func insertBlocks(content string, blocks map[string]string) (string, error) {
-	content = removeBlocks(content)
-	lines := strings.Split(content, "\n")
-
-	for marker, block := range blocks {
-		idx := indexOfLine(lines, marker)
-		if idx < 0 {
-			return "", fmt.Errorf("exim.conf.local: section marker %q not found — refusing to guess file layout", marker)
-		}
-		wrapped := strings.Split(strings.TrimRight(wrap(block), "\n"), "\n")
-		// Insert right after the marker line.
-		out := make([]string, 0, len(lines)+len(wrapped))
-		out = append(out, lines[:idx+1]...)
-		out = append(out, wrapped...)
-		out = append(out, lines[idx+1:]...)
-		lines = out
-	}
-	return strings.Join(lines, "\n"), nil
-}
-
-// removeBlocks strips every sentinel-delimited mxsentinel region (inclusive). Pure and
-// exactly reverses insertBlocks, so insert→remove round-trips to the original bytes.
-func removeBlocks(content string) string {
-	lines := strings.Split(content, "\n")
-	out := make([]string, 0, len(lines))
-	inBlock := false
-	for _, ln := range lines {
-		trimmed := strings.TrimSpace(ln)
-		switch {
-		case trimmed == sentinelBegin:
-			inBlock = true
-		case trimmed == sentinelEnd:
-			inBlock = false
-		case !inBlock:
-			out = append(out, ln)
-		}
-	}
-	return strings.Join(out, "\n")
-}
-
-// hasBlocks reports whether the overlay currently contains an mxsentinel region.
-func hasBlocks(content string) bool {
+// getOpt reads a "key=value" line's value (key up to the first "="). Returns ok=false if
+// the key is absent.
+func getOpt(content, key string) (string, bool) {
+	prefix := key + "="
 	for _, ln := range strings.Split(content, "\n") {
-		if strings.TrimSpace(ln) == sentinelBegin {
-			return true
+		if strings.HasPrefix(ln, prefix) {
+			return strings.TrimPrefix(ln, prefix), true
 		}
 	}
-	return false
+	return "", false
 }
 
-func indexOfLine(lines []string, want string) int {
+// setOpt sets a "key=value" line's value in place, or appends the line if the key isn't
+// already present. Every other line is left untouched, byte-for-byte — both opts files
+// carry ~150 unrelated cPanel tunables we must never disturb.
+func setOpt(content, key, value string) string {
+	prefix := key + "="
+	lines := strings.Split(content, "\n")
 	for i, ln := range lines {
-		if strings.TrimSpace(ln) == want {
-			return i
+		if strings.HasPrefix(ln, prefix) {
+			lines[i] = prefix + value
+			return strings.Join(lines, "\n")
 		}
 	}
-	return -1
+	if len(lines) > 0 && lines[len(lines)-1] == "" {
+		lines = append(lines[:len(lines)-1], prefix+value, "")
+	} else {
+		lines = append(lines, prefix+value)
+	}
+	return strings.Join(lines, "\n")
 }
 
-// enabled reports whether the smarthost overlay is currently installed.
+// enabled reports whether the smarthost route is currently installed.
 func (m *eximManager) enabled() (bool, error) {
-	content, err := os.ReadFile(m.localPath)
+	content, err := os.ReadFile(m.localoptsPath)
 	if err != nil {
 		if os.IsNotExist(err) {
 			return false, nil
 		}
 		return false, err
 	}
-	return hasBlocks(string(content)), nil
+	v, _ := getOpt(string(content), keyRoutelist)
+	return strings.TrimSpace(v) != "", nil
 }
 
-// apply installs (or refreshes) the smarthost blocks and rebuilds Exim. On any failure
-// after the file is written, it restores the backup and rebuilds so mail keeps flowing.
+// apply installs (or refreshes) the smarthost route and credential, then rebuilds Exim. On
+// any failure after the files are written, it restores the backups and rebuilds so mail
+// keeps flowing.
 func (m *eximManager) apply(ctx context.Context, host string, port int, username, password string) error {
-	return m.mutate(ctx, func(content string) (string, error) {
-		return insertBlocks(content, smarthostBlocks(host, port, username, password))
+	return m.mutate(ctx, func(opts, shadow string) (string, string, error) {
+		opts = setOpt(opts, keyRoutelist, routelist(host, port))
+		opts = setOpt(opts, keyAuthRequired, "1")
+		shadow = setOpt(shadow, keyUsername, username)
+		shadow = setOpt(shadow, keyPassword, password)
+		return opts, shadow, nil
 	})
 }
 
-// remove strips the smarthost blocks and rebuilds Exim (returns to direct delivery).
+// remove clears the smarthost route and credential and rebuilds Exim (returns to direct
+// delivery).
 func (m *eximManager) remove(ctx context.Context) error {
-	return m.mutate(ctx, func(content string) (string, error) {
-		return removeBlocks(content), nil
+	return m.mutate(ctx, func(opts, shadow string) (string, string, error) {
+		opts = setOpt(opts, keyRoutelist, "")
+		opts = setOpt(opts, keyAuthRequired, "0")
+		shadow = setOpt(shadow, keyUsername, "")
+		shadow = setOpt(shadow, keyPassword, "")
+		return opts, shadow, nil
 	})
 }
 
-// mutate is the safe edit cycle: backup → write → buildeximconf → validate → restart,
-// rolling back to the backup if the rebuild or validation fails.
-func (m *eximManager) mutate(ctx context.Context, transform func(string) (string, error)) error {
-	orig, err := os.ReadFile(m.localPath)
+// mutate is the safe edit cycle: backup both files → write both → buildeximconf →
+// validate → restart, rolling back both to their backups if the rebuild or validation
+// fails.
+func (m *eximManager) mutate(ctx context.Context, transform func(opts, shadow string) (string, string, error)) error {
+	origOpts, err := os.ReadFile(m.localoptsPath)
 	if err != nil {
-		return fmt.Errorf("read %s: %w (is this a cPanel server?)", m.localPath, err)
+		return fmt.Errorf("read %s: %w (is this a cPanel server?)", m.localoptsPath, err)
 	}
-	next, err := transform(string(orig))
+	origShadow, err := os.ReadFile(m.shadowPath)
+	if err != nil {
+		return fmt.Errorf("read %s: %w (is this a cPanel server?)", m.shadowPath, err)
+	}
+
+	nextOpts, nextShadow, err := transform(string(origOpts), string(origShadow))
 	if err != nil {
 		return err
 	}
-	if string(orig) == next {
+	if nextOpts == string(origOpts) && nextShadow == string(origShadow) {
 		return nil // nothing to do
 	}
 
-	backup := fmt.Sprintf("%s.mxsentinel.bak.%d", m.localPath, time.Now().Unix())
-	if err := os.WriteFile(backup, orig, 0o640); err != nil {
-		return fmt.Errorf("write backup %s: %w", backup, err)
+	ts := time.Now().Unix()
+	optsBackup := fmt.Sprintf("%s.mxsentinel.bak.%d", m.localoptsPath, ts)
+	shadowBackup := fmt.Sprintf("%s.mxsentinel.bak.%d", m.shadowPath, ts)
+	if err := os.WriteFile(optsBackup, origOpts, 0o644); err != nil {
+		return fmt.Errorf("write backup %s: %w", optsBackup, err)
 	}
-	if err := os.WriteFile(m.localPath, []byte(next), 0o640); err != nil {
-		return fmt.Errorf("write %s: %w", m.localPath, err)
+	if err := os.WriteFile(shadowBackup, origShadow, 0o600); err != nil {
+		return fmt.Errorf("write backup %s: %w", shadowBackup, err)
+	}
+	if err := os.WriteFile(m.localoptsPath, []byte(nextOpts), 0o644); err != nil {
+		return fmt.Errorf("write %s: %w", m.localoptsPath, err)
+	}
+	if err := os.WriteFile(m.shadowPath, []byte(nextShadow), 0o600); err != nil {
+		return fmt.Errorf("write %s: %w", m.shadowPath, err)
+	}
+
+	restore := func() {
+		_ = os.WriteFile(m.localoptsPath, origOpts, 0o644)
+		_ = os.WriteFile(m.shadowPath, origShadow, 0o600)
 	}
 
 	if err := m.rebuildAndValidate(ctx); err != nil {
-		// Roll back: restore the original overlay and rebuild so Exim is left healthy.
-		_ = os.WriteFile(m.localPath, orig, 0o640)
+		restore()
 		if rbErr := m.rebuildAndValidate(ctx); rbErr != nil {
-			return fmt.Errorf("CONFIG REBUILD FAILED AND ROLLBACK ALSO FAILED: %v (rollback: %v) — backup at %s; inspect Exim immediately", err, rbErr, backup)
+			return fmt.Errorf("CONFIG REBUILD FAILED AND ROLLBACK ALSO FAILED: %v (rollback: %v) — backups at %s, %s; inspect Exim immediately", err, rbErr, optsBackup, shadowBackup)
 		}
-		return fmt.Errorf("config rebuild/validation failed, rolled back to working config (backup %s): %w", backup, err)
+		return fmt.Errorf("config rebuild/validation failed, rolled back to working config (backups %s, %s): %w", optsBackup, shadowBackup, err)
 	}
 
 	if out, err := m.run(ctx, restartExim); err != nil {

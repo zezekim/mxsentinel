@@ -8,170 +8,109 @@ import (
 	"testing"
 )
 
-// fixtureLocal is a trimmed but representative /etc/exim.conf.local with the section
-// marker tokens cPanel ships.
-const fixtureLocal = `####################################################################
-# This file allows custom changes to exim.conf. Edit with care.
-####################################################################
-
-@CONFIG@
-
-@LOCALOPTS@
-
-@AUTH@
-
-@ACL@
-
-@ROUTERSGLOBAL@
-
-@PREROUTERS@
-
-@ROUTERSTART@
-
-@POSTMAILCOUNT@
-
-@TRANSPORTSTART@
-
-@AUTHS_PLAINTEXT@
+// fixtureLocalopts is a trimmed but representative /etc/exim.conf.localopts: flat
+// "key=value" lines, one per line, including the smarthost_* keys cPanel's Basic Editor
+// maintains, interleaved with unrelated tunables that must survive untouched.
+const fixtureLocalopts = `acl_dkim_disable=1
+smarthost_auth_required=0
+smarthost_routelist=
+require_secure_auth=1
 `
 
-func TestInsertRemoveRoundTrip(t *testing.T) {
-	blocks := smarthostBlocks("relay.example.com", 587, "mailer@send.example.com", "s3cret-pass")
+// fixtureShadow is a trimmed but representative /etc/exim.conf.localopts.shadow: the
+// credential fields cPanel keeps out of the world-readable opts file.
+const fixtureShadow = `smarthost_password=
+smarthost_username=
+`
 
-	inserted, err := insertBlocks(fixtureLocal, blocks)
-	if err != nil {
-		t.Fatalf("insertBlocks: %v", err)
+func TestSetGetOptRoundTrip(t *testing.T) {
+	got := setOpt(fixtureLocalopts, keyRoutelist, "* relay.example.com::587")
+	got = setOpt(got, keyAuthRequired, "1")
+
+	if v, ok := getOpt(got, keyRoutelist); !ok || v != "* relay.example.com::587" {
+		t.Fatalf("smarthost_routelist = %q, %v", v, ok)
 	}
-	if !hasBlocks(inserted) {
-		t.Fatal("expected blocks present after insert")
+	if v, ok := getOpt(got, keyAuthRequired); !ok || v != "1" {
+		t.Fatalf("smarthost_auth_required = %q, %v", v, ok)
 	}
-
-	// Each block must land immediately after its marker line.
-	assertBlockAfterMarker(t, inserted, markerRouter, "mxsentinel_smarthost:")
-	assertBlockAfterMarker(t, inserted, markerTransport, "mxsentinel_smtp:")
-	assertBlockAfterMarker(t, inserted, markerAuth, "mxsentinel_login:")
-
-	// Credential must be present in the authenticator.
-	if !strings.Contains(inserted, "client_send = : mailer@send.example.com : s3cret-pass") {
-		t.Fatal("authenticator missing client_send credential")
+	// Unrelated tunables must be untouched.
+	if v, ok := getOpt(got, "acl_dkim_disable"); !ok || v != "1" {
+		t.Fatalf("unrelated key acl_dkim_disable was disturbed: %q, %v", v, ok)
 	}
-
-	// Transport must sign DKIM before relaying — otherwise mail leaves cPanel unsigned and
-	// never gets dkim=pass. Guard the exact lines the signing depends on.
-	// Must use cPanel's untainted Perl helper for the domain — interpolating the tainted
-	// $sender_address_domain into the key path makes Exim refuse to open it, so no signing.
-	for _, want := range []string{
-		"dkim_domain = ${perl{get_dkim_domain}}",
-		"dkim_selector = default",
-		`dkim_private_key = "/var/cpanel/domain_keys/private/${dkim_domain}"`,
-		"dkim_canon = relaxed",
-	} {
-		if !strings.Contains(inserted, want) {
-			t.Fatalf("transport missing DKIM signing directive %q", want)
-		}
-	}
-
-	// Long lines (unencoded HTML from customer apps) must not hard-bounce locally at Exim's
-	// default 998-byte cap before reaching the relay.
-	if !strings.Contains(inserted, "message_linelength_limit = 52428800") {
-		t.Fatal("transport missing message_linelength_limit override")
-	}
-
-	// Removing must restore the original bytes exactly.
-	if got := removeBlocks(inserted); got != fixtureLocal {
-		t.Fatalf("round trip not byte-identical:\n--- want ---\n%q\n--- got ---\n%q", fixtureLocal, got)
+	if v, ok := getOpt(got, "require_secure_auth"); !ok || v != "1" {
+		t.Fatalf("unrelated key require_secure_auth was disturbed: %q, %v", v, ok)
 	}
 }
 
-func TestInsertIdempotent(t *testing.T) {
-	blocks := smarthostBlocks("relay.example.com", 587, "u", "p")
-	once, err := insertBlocks(fixtureLocal, blocks)
-	if err != nil {
-		t.Fatalf("first insert: %v", err)
+func TestSetOptAppendsMissingKey(t *testing.T) {
+	got := setOpt("a=1\n", "b", "2")
+	if v, ok := getOpt(got, "b"); !ok || v != "2" {
+		t.Fatalf("expected appended key b=2, got %q, %v", v, ok)
 	}
-	twice, err := insertBlocks(once, blocks)
-	if err != nil {
-		t.Fatalf("second insert: %v", err)
-	}
-	if once != twice {
-		t.Fatal("re-applying blocks was not idempotent")
-	}
-	// Exactly one managed region.
-	if n := strings.Count(twice, sentinelBegin); n != 3 {
-		t.Fatalf("expected 3 BEGIN sentinels (router/transport/auth), got %d", n)
+	if v, ok := getOpt(got, "a"); !ok || v != "1" {
+		t.Fatalf("existing key a was disturbed: %q, %v", v, ok)
 	}
 }
 
-func TestInsertMissingMarkerFails(t *testing.T) {
-	noMarkers := "@CONFIG@\n@ACL@\n"
-	if _, err := insertBlocks(noMarkers, smarthostBlocks("h", 587, "u", "p")); err == nil {
-		t.Fatal("expected error when a section marker is missing")
+func TestRoutelistFormat(t *testing.T) {
+	// cPanel's Basic Editor requires a leading "*" — without it the smarthost silently
+	// does not function.
+	if got, want := routelist("relay.example.com", 587), "* relay.example.com::587"; got != want {
+		t.Fatalf("routelist() = %q, want %q", got, want)
 	}
 }
 
-func TestRemoveBlocksNoOpWhenAbsent(t *testing.T) {
-	if got := removeBlocks(fixtureLocal); got != fixtureLocal {
-		t.Fatal("removeBlocks altered content with no managed regions")
-	}
-}
-
-// assertBlockAfterMarker checks that the first non-sentinel line after the marker is the
-// expected stanza header.
-func assertBlockAfterMarker(t *testing.T, content, marker, wantHeader string) {
-	t.Helper()
-	lines := strings.Split(content, "\n")
-	idx := indexOfLine(lines, marker)
-	if idx < 0 {
-		t.Fatalf("marker %q not found", marker)
-	}
-	if got := strings.TrimSpace(lines[idx+1]); got != sentinelBegin {
-		t.Fatalf("after %q expected %q, got %q", marker, sentinelBegin, got)
-	}
-	if got := strings.TrimSpace(lines[idx+2]); got != wantHeader {
-		t.Fatalf("after %q expected stanza %q, got %q", marker, wantHeader, got)
-	}
-}
-
-// TestMutateRollbackOnBadConfig verifies the load-bearing safety guarantee: if the rebuilt
-// config fails validation, the overlay is restored to its original bytes (mail keeps flowing).
 func TestMutateRollbackOnBadConfig(t *testing.T) {
 	dir := t.TempDir()
-	path := filepath.Join(dir, "exim.conf.local")
-	if err := os.WriteFile(path, []byte(fixtureLocal), 0o640); err != nil {
+	optsPath := filepath.Join(dir, "exim.conf.localopts")
+	shadowPath := filepath.Join(dir, "exim.conf.localopts.shadow")
+	if err := os.WriteFile(optsPath, []byte(fixtureLocalopts), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(shadowPath, []byte(fixtureShadow), 0o600); err != nil {
 		t.Fatal(err)
 	}
 
-	// Runner that fails `exim -bV` whenever the overlay currently contains our blocks —
-	// i.e. the new (managed) config is rejected, but the original validates fine.
+	// Runner that fails `exim -bV` whenever the opts file currently has a smarthost route
+	// configured — i.e. the new (managed) config is rejected, but the original validates
+	// fine.
 	runner := func(_ context.Context, name string, _ ...string) ([]byte, error) {
 		if strings.Contains(name, "exim") {
-			cur, _ := os.ReadFile(path)
-			if hasBlocks(string(cur)) {
+			cur, _ := os.ReadFile(optsPath)
+			if v, _ := getOpt(string(cur), keyRoutelist); strings.TrimSpace(v) != "" {
 				return []byte("bad config"), errFakeValidation
 			}
 		}
 		return []byte("ok"), nil
 	}
-	m := &eximManager{localPath: path, run: runner}
+	m := &eximManager{localoptsPath: optsPath, shadowPath: shadowPath, run: runner}
 
 	err := m.apply(context.Background(), "relay.example.com", 587, "u", "passw0rd")
 	if err == nil {
 		t.Fatal("expected apply to fail when validation rejects the new config")
 	}
-	got, _ := os.ReadFile(path)
-	if string(got) != fixtureLocal {
-		t.Fatalf("overlay was not rolled back to original:\n%q", string(got))
+	gotOpts, _ := os.ReadFile(optsPath)
+	if string(gotOpts) != fixtureLocalopts {
+		t.Fatalf("opts file was not rolled back to original:\n%q", string(gotOpts))
+	}
+	gotShadow, _ := os.ReadFile(shadowPath)
+	if string(gotShadow) != fixtureShadow {
+		t.Fatalf("shadow file was not rolled back to original:\n%q", string(gotShadow))
 	}
 }
 
 func TestMutateAppliesAndRestarts(t *testing.T) {
 	dir := t.TempDir()
-	path := filepath.Join(dir, "exim.conf.local")
-	if err := os.WriteFile(path, []byte(fixtureLocal), 0o640); err != nil {
+	optsPath := filepath.Join(dir, "exim.conf.localopts")
+	shadowPath := filepath.Join(dir, "exim.conf.localopts.shadow")
+	if err := os.WriteFile(optsPath, []byte(fixtureLocalopts), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(shadowPath, []byte(fixtureShadow), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	sr := &stubRunner{}
-	m := &eximManager{localPath: path, run: sr.run}
+	m := &eximManager{localoptsPath: optsPath, shadowPath: shadowPath, run: sr.run}
 
 	if err := m.apply(context.Background(), "relay.example.com", 587, "u", "passw0rd"); err != nil {
 		t.Fatalf("apply: %v", err)
@@ -179,6 +118,18 @@ func TestMutateAppliesAndRestarts(t *testing.T) {
 	if en, _ := m.enabled(); !en {
 		t.Fatal("expected enabled() true after apply")
 	}
+	gotOpts, _ := os.ReadFile(optsPath)
+	if v, _ := getOpt(string(gotOpts), keyRoutelist); v != "* relay.example.com::587" {
+		t.Fatalf("smarthost_routelist = %q", v)
+	}
+	gotShadow, _ := os.ReadFile(shadowPath)
+	if v, _ := getOpt(string(gotShadow), keyUsername); v != "u" {
+		t.Fatalf("smarthost_username = %q", v)
+	}
+	if v, _ := getOpt(string(gotShadow), keyPassword); v != "passw0rd" {
+		t.Fatalf("smarthost_password = %q", v)
+	}
+
 	joined := strings.Join(sr.calls, "|")
 	for _, want := range []string{buildEximConf, "-bV", restartExim} {
 		if !strings.Contains(joined, want) {
@@ -191,6 +142,10 @@ func TestMutateAppliesAndRestarts(t *testing.T) {
 	}
 	if en, _ := m.enabled(); en {
 		t.Fatal("expected enabled() false after remove")
+	}
+	gotShadow, _ = os.ReadFile(shadowPath)
+	if v, _ := getOpt(string(gotShadow), keyUsername); v != "" {
+		t.Fatalf("expected credential cleared after remove, got username %q", v)
 	}
 }
 
