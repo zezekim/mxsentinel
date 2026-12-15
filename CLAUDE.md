@@ -68,7 +68,8 @@ All services are thin `cmd/` entrypoints over shared `internal/` packages. Modul
 | `repd` | Checks sending IPs against DNSBLs → `reputation.blacklist_hit` events |
 | `incidentd` | Turns reputation/DNS signals into queryable incidents |
 | `aid` | Reads pending incidents → local LLM → writes `ai_summary` / `ai_remediation` back to incident |
-| `abused` | Watches per-user telemetry; auto-suspends accounts whose mail is being rejected as spam |
+| `abused` | Scores each (SASL login, envelope sender) pair on message-level outcomes (1h/24h/7d, `internal/abuse`) and records suspensions; `MXS_ABUSE_MODE` off/dryrun/enforce |
+| `policyd` | Postfix policy service (RCPT TO, fail-open): rejects suspended senders, suppressed recipients, DSN loops to the submitting server, spam-sink domains (`internal/policy`) |
 | `rbld` | Monitors relay's own egress IPs against DNSBLs; triggers Postfix hook to pull bad IPs |
 | `anomalyd` | Learns per-domain hourly volume baseline; opens incident on spike |
 | `fbld` | Ingests ARF feedback-loop complaints + pulls Gmail Postmaster reputation |
@@ -143,5 +144,6 @@ Next.js App Router (TypeScript). Points at `apid` via `NEXT_PUBLIC_API_TOKEN` (f
 | `docs/message-report.md` | Per-message drill-down (envelope/spam/headers/timeline) + rspamd capture + privacy carve-out |
 | `docs/alert-channels.md` | Alert delivery channels (Slack/webhook/PagerDuty/email) |
 | `docs/webmail-autologin.md` | One-click Roundcube login for SMTP users: IMAP mailboxes on the relay, sealed password copy, single-use handoff token |
+| `docs/deliverability-hardening.md` | Dec 2026 deliverability push: failure breakdown, policyd/abused rollout, DNS records, host Postfix script |
 | `docs/relay-failover.md` | Outbound failover: reroute throttled/blocked provider mail to a fallback smarthost (dashboard-managed; always-route or circuit breaker + host hook) |
 | `docs/settings-inventory.md` | Every config knob categorized: already-web / safe-to-move / must-stay-`.env` / must-stay-host, and the mechanism for web-managed settings |

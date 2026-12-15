@@ -193,6 +193,10 @@ services:
   apid:
     <<: *app
     command: ["/usr/local/bin/apid"]
+    environment:
+      <<: *app-env
+      # Same key as telemetryd so emails added to the suppression list by hand hash identically.
+      MXS_TELEMETRY_HASHKEY: "${MXS_TELEMETRY_HASHKEY:-}"
     ports:
       - "127.0.0.1:8080:8080"
       - "127.0.0.1:9090:9090"   # obs /healthz + /metrics (used by deploy/self-update.sh health gate)
@@ -228,14 +232,44 @@ services:
       migrate: {condition: service_completed_successfully}
       nats: {condition: service_healthy}
 
-  # Outbound-abuse guard: consumes SMTP telemetry, auto-suspends an SMTP submission user
-  # whose mail recipients are rejecting as spam/blocklisted, and opens an incident.
+  # Outbound-abuse guard: every 2m scores each (SASL login, envelope sender) pair on
+  # MESSAGE-level outcomes over 1h/24h/7d (internal/abuse) and records a suspension when a
+  # sender's mail is being rejected as spam or bounced off a dead list. policyd enforces it.
+  # MXS_ABUSE_MODE: off | dryrun (record + alert only) | enforce. Start in dryrun.
+  # MXS_ABUSE_WHM_HOLD=true additionally holds the cPanel account's outgoing mail via WHM
+  # (enforce mode only; needs the server registered under Integrations → cPanel).
   abused:
     <<: *app
     command: ["/usr/local/bin/abused"]
+    environment:
+      <<: *app-env
+      MXS_ABUSE_MODE: "${MXS_ABUSE_MODE:-dryrun}"
+      MXS_ABUSE_WHM_HOLD: "${MXS_ABUSE_WHM_HOLD:-false}"
     depends_on:
       migrate: {condition: service_completed_successfully}
-      nats: {condition: service_healthy}
+      clickhouse: {condition: service_healthy}
+
+  # Postfix policy service (check_policy_service at RCPT TO): rejects suspended senders,
+  # recipients suppressed after a hard bounce, DSNs looping back to the submitting cPanel
+  # server, and spam-sink domains BEFORE the relay accepts the mail. Postfix is configured
+  # to fail open (default_action=DUNNO), so mail flows normally if this is down.
+  # See deploy/postfix/policyd.cf and internal/policy.
+  policyd:
+    <<: *app
+    command: ["/usr/local/bin/policyd"]
+    environment:
+      <<: *app-env
+      MXS_TELEMETRY_HASHKEY: "${MXS_TELEMETRY_HASHKEY:-}"
+      MXS_POLICY_SUSPENSION: "${MXS_POLICY_SUSPENSION:-enforce}"
+      MXS_POLICY_SUPPRESSION: "${MXS_POLICY_SUPPRESSION:-enforce}"
+      MXS_POLICY_SUPPRESSION_CATEGORIES: "${MXS_POLICY_SUPPRESSION_CATEGORIES:-invalid_recipient}"
+      MXS_POLICY_DSNLOOP: "${MXS_POLICY_DSNLOOP:-enforce}"
+      MXS_POLICY_UNROUTABLE: "${MXS_POLICY_UNROUTABLE:-enforce}"
+    ports:
+      - "127.0.0.1:10040:10040"
+    depends_on:
+      migrate: {condition: service_completed_successfully}
+      postgres: {condition: service_healthy}
 
   incidentd:
     <<: *app

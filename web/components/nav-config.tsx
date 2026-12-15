@@ -85,6 +85,7 @@ export const navSections: NavSection[] = [
     links: [
       { href: "/auth-security", label: "Auth Security", icon: Icons.lock },
       { href: "/smtp-users", label: "SMTP Users", icon: Icons.users },
+      { href: "/abuse", label: "Abuse & Suspensions", icon: Icons.shield },
       { href: "/dmarc", label: "DMARC", icon: Icons.fileCheck },
       { href: "/tls-reporting", label: "TLS Reporting", icon: Icons.lock },
       { href: "/bimi", label: "BIMI", icon: Icons.shield },
