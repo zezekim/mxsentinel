@@ -166,6 +166,7 @@ func (s *Server) Handler() http.Handler {
 	s.registerHealthScoreRoutes(mux)  // deliverability health score
 	s.registerTLSReportingRoutes(mux) // TLS-RPT + MTA-STS
 	s.registerBounceRoutes(mux)       // bounce classification + suppression
+	s.registerAbuseRoutes(mux)        // per-sender abuse suspensions + allowlist
 	s.registerMicrosoftRoutes(mux)    // Microsoft SNDS + JMRP
 	s.registerSeedTestRoutes(mux)     // inbox-placement seed testing
 	s.registerSMTPProbeRoutes(mux)    // synthetic SMTP probing

@@ -214,3 +214,37 @@ func (c *Client) do(ctx context.Context, method, rawURL string, out interface{})
 	}
 	return json.NewDecoder(resp.Body).Decode(out)
 }
+
+// HoldOutgoingEmail queues (does not discard) all outgoing mail for a cPanel account at the
+// WHM server — WHM API 1 hold_outgoing_email. Used by abused when it suspends a sender that
+// maps to a cPanel account, so the spam stops at its source instead of piling up as
+// rejections at the relay. Reversible with ReleaseOutgoingEmail.
+func (c *Client) HoldOutgoingEmail(ctx context.Context, user string) error {
+	return c.simpleCall(ctx, "hold_outgoing_email", user)
+}
+
+// ReleaseOutgoingEmail lifts a hold placed by HoldOutgoingEmail (WHM API 1
+// release_outgoing_email); the held queue is then delivered normally.
+func (c *Client) ReleaseOutgoingEmail(ctx context.Context, user string) error {
+	return c.simpleCall(ctx, "release_outgoing_email", user)
+}
+
+func (c *Client) simpleCall(ctx context.Context, fn, user string) error {
+	if user == "" {
+		return fmt.Errorf("cpanel %s: user is required", fn)
+	}
+	params := url.Values{"api.version": {"1"}, "user": {user}}
+	var out struct {
+		Metadata struct {
+			Result int    `json:"result"`
+			Reason string `json:"reason"`
+		} `json:"metadata"`
+	}
+	if err := c.do(ctx, "GET", c.buildURL(fn, params), &out); err != nil {
+		return fmt.Errorf("cpanel %s: %w", fn, err)
+	}
+	if out.Metadata.Result != 1 {
+		return fmt.Errorf("cpanel %s: %s", fn, out.Metadata.Reason)
+	}
+	return nil
+}

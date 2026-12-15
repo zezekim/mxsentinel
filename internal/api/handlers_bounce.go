@@ -322,7 +322,14 @@ func hashRecipient(addr string) string {
 	if addr == "" {
 		return ""
 	}
-	if key := os.Getenv("MXS_RECIPIENT_HASH_KEY"); key != "" {
+	// Must be the SAME key telemetryd hashes with (MXS_TELEMETRY_HASHKEY), or a manually
+	// added address never matches relay telemetry or policyd. MXS_RECIPIENT_HASH_KEY is the
+	// legacy name and still wins when set.
+	key := os.Getenv("MXS_RECIPIENT_HASH_KEY")
+	if key == "" {
+		key = os.Getenv("MXS_TELEMETRY_HASHKEY")
+	}
+	if key != "" {
 		m := hmac.New(sha256.New, []byte(key))
 		_, _ = m.Write([]byte(addr))
 		return hex.EncodeToString(m.Sum(nil))

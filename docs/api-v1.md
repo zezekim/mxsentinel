@@ -228,6 +228,21 @@ Per-provider outcome counts (Phase 2). `since`/`until` are RFC 3339, optional.
                    "bounced": 3, "rejected": 12, "total": 1000, "delivered_rate": 0.98 } ] }
 ```
 
+### Abuse suspensions
+
+Per-(SASL login, envelope sender) suspensions written by `abused` and enforced by `policyd`
+at RCPT time. See [`deploy-relay.md` §9.9](deploy-relay.md).
+
+| Method | Path | Scope | Notes |
+|---|---|---|---|
+| GET | `/v1/abuse/suspensions?active=true&limit=` | read | newest first |
+| POST | `/v1/abuse/suspensions` | write | `{sasl_user, sender, hours, reason, mode}` manual suspension (enforce unless `mode:"dryrun"`); 409 if one is open |
+| POST | `/v1/abuse/suspensions/{id}/release` | write | `{allowlist?: bool, note?}` end early; optionally never auto-suspend again |
+| POST | `/v1/abuse/suspensions/{id}/enforce` | write | promote a dry-run detection to blocking |
+| GET | `/v1/abuse/allowlist` | read | |
+| POST | `/v1/abuse/allowlist` | write | `{sasl_user, sender, note}` (`sasl_user:""` = any login) |
+| DELETE | `/v1/abuse/allowlist?sasl_user=&sender=` | write | |
+
 ## Attempts vs. messages
 
 Two different things can be counted here, and mixing them produces wildly different numbers.

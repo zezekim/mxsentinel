@@ -946,40 +946,43 @@ journalctl -u clamav-milter -n 20
 A normal (non-spam) test message from the same user should still deliver — confirm you
 haven't set the thresholds so tight that legitimate mail is caught.
 
-### 9.9 Auto-suspending abusive accounts (`abused`)
+### 9.9 Auto-suspending abusive senders (`abused` + `policyd`)
 
-rspamd stops spam it recognizes on the way out; the **`abused`** daemon catches the
-account that *receivers* are already rejecting — and amputates it before the shared pool's
-reputation is spent. It's the containment layer behind the prevention layer.
+rspamd stops spam it recognizes on the way out; **`abused`** catches the sender that
+*receivers* are already rejecting, and **`policyd`** stops it at the relay before the shared
+pool's reputation is spent.
 
-How it works: `telemetryd` now stamps every outbound event with the authenticated
-`sasl_username` (parsed from the submission log line). `abused` consumes that SMTP
-telemetry from the bus and keeps a rolling per-user window of **reputation-harming
-bounces** — recipients returning `spam` / `block` / `reputation` rejections. When an
-account crosses the threshold it:
+**Unit of abuse: (SASL login, envelope sender).** On a shared cPanel relay one SASL login is
+a whole server, and script mail arrives as `<cpaneluser>@<server-hostname>` — so keying on
+the login (or the from-domain) lumps every account on a server together. Pairing the login
+with the envelope sender isolates one cPanel account, or one forwarded spam stream on one
+server, without touching anybody else.
 
-1. disables that SMTP submission user in Postgres — Dovecot blocks its next login
-   instantly (same `enabled` flag the dashboard's **SMTP Users** page shows), and
-2. opens a **critical incident** (visible under Incidents / `GET /v1/incidents`) recording
-   the user, counts, and rate.
+Every 2 minutes `abused` reads **message-level** outcomes per pair from ClickHouse over
+1h / 24h / 7d and applies `internal/abuse.DefaultRules()`:
 
-Delivered mail and transient deferrals never count against an account, so a legitimate
-high-volume sender isn't suspended for sending a lot — only for receivers rejecting it as
-spam/blocklisted. Suspension is idempotent (a restart won't reopen incidents).
+| Rule | Window | Trips when |
+|------|--------|-----------|
+| `burst` | 1h | ≥ 10 spam/block/reputation bounces and ≥ 50 % of messages |
+| `daily` | 24h | ≥ 20 and ≥ 30 % |
+| `slow-drip` | 7d | ≥ 15 and ≥ 50 % |
+| `bad-list` | 7d | ≥ 40 hard (non-existent recipient) bounces and ≥ 40 % |
 
-Thresholds are flags on the daemon (defaults shown):
+A trip records a `sender_suspensions` row (24h, then 7d, then 30d for repeat offences in 30
+days), opens an incident, and — with `MXS_ABUSE_WHM_HOLD=true` in enforce mode — holds the
+cPanel account's outgoing mail via WHM when the account can be resolved. `policyd` reloads
+active suspensions every 60 s and answers `REJECT 5.7.1` for that pair at RCPT time.
 
-| Flag | Default | Meaning |
-|------|---------|---------|
-| `--window` | `1h` | rolling accounting window |
-| `--abuse-count` | `25` | absolute spam/block bounces that trip suspension |
-| `--abuse-rate` | `0.30` | fraction of windowed mail bounced as spam/block that trips it |
-| `--min-volume` | `50` | minimum messages before the rate trigger applies |
+State lives in Postgres and ClickHouse, so restarts lose nothing and slow senders are caught.
 
-`abused` runs as a container in the `app` profile — no relay-host install needed (it reads
-the bus, not the maillog directly). Re-enable a cleared account from the dashboard (SMTP
-Users → Enable) or `psql`. Tune thresholds by editing the `abused` service command in
-`deploy/docker-compose.yml`, e.g. `["/usr/local/bin/abused","--abuse-count","15"]`.
+`MXS_ABUSE_MODE` (deploy/.env): `off` | `dryrun` (default — rows are recorded and alerted but
+policyd does not reject) | `enforce`. Review detections on **Security → Abuse & Suspensions**;
+**Enforce** promotes one dry-run row, **Release + allowlist** clears a false positive for good.
+API: `GET/POST /v1/abuse/suspensions`, `POST /v1/abuse/suspensions/{id}/release|enforce`,
+`GET/POST/DELETE /v1/abuse/allowlist`.
+
+Role senders (`postmaster@`, `mailer-daemon@`, `root@`, `abuse@`) and null-sender DSNs are
+never suspended. Full rollout: [`docs/deliverability-hardening.md`](deliverability-hardening.md).
 
 ### 9.10 Telemetry not appearing in the Message Explorer
 
