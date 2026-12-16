@@ -82,3 +82,12 @@ if so. Stay under SPF's 10-lookup limit.)
   **SRS** in WHM → Exim Configuration Manager on each server.
 - **Mailbox full / inactive** (~180/week at Gmail) is the recipient's problem; those are
   correctly retried, then suppressed only for their TTL.
+
+## Port 587 (submission) — required
+
+The cPanel servers relay over port 587. `master.cf` overrides `smtpd_recipient_restrictions`
+for the `submission` service, so checks set only in `main.cf` never see that traffic (on
+2026-12-16 policyd had made 229 decisions in 19h against ~3,000 relayed messages).
+`postfix-deliverability.sh apply` now defines `mxs_submission_recipient_restrictions` and points
+`submission/inet/smtpd_recipient_restrictions` at it. Verify with
+`postconf -P submission/inet/smtpd_recipient_restrictions`.

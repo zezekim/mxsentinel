@@ -20,10 +20,18 @@
 #
 # smtpd_relay_restrictions (permit_sasl_authenticated …) is untouched: both lists must pass,
 # and authenticated senders are still subject to these recipient checks, which is the point.
+#
+# PORT 587: the cPanel servers relay over the `submission` service, and master.cf overrides
+# smtpd_recipient_restrictions there (it was `permit_sasl_authenticated,reject`), so main.cf
+# alone never reaches that traffic. `apply` therefore also defines
+#   mxs_submission_recipient_restrictions = <the checks above>, permit_sasl_authenticated, reject
+# and points submission/inet/smtpd_recipient_restrictions at it (master.cf backed up too).
 set -euo pipefail
 
 MAIN=/etc/postfix/main.cf
 BACKUP=/etc/postfix/main.cf.pre-deliverability
+MASTER=/etc/postfix/master.cf
+MASTER_BACKUP=/etc/postfix/master.cf.pre-deliverability
 RCPT_MAP=/etc/postfix/mxs_local_rcpt.pcre
 POLICY='check_policy_service { inet:127.0.0.1:10040, timeout=3s, default_action=DUNNO, try_limit=1 }'
 RESTRICTIONS="check_recipient_access pcre:$RCPT_MAP, reject_unknown_recipient_domain, $POLICY"
@@ -44,6 +52,7 @@ EOF
 case "${1:-}" in
 apply)
 	[[ -f $BACKUP ]] || { cp -p "$MAIN" "$BACKUP"; log "backed up main.cf -> $BACKUP"; }
+	[[ -f $MASTER_BACKUP ]] || { cp -p "$MASTER" "$MASTER_BACKUP"; log "backed up master.cf -> $MASTER_BACKUP"; }
 	write_rcpt_map
 	# Probe policyd first; Postfix fails open regardless, but say so loudly.
 	if ! timeout 3 bash -c 'printf "request=smtpd_access_policy\nprotocol_state=RCPT\nsender=probe@example.com\nrecipient=probe@example.com\n\n" >/dev/tcp/127.0.0.1/10040' 2>/dev/null; then
@@ -51,7 +60,11 @@ apply)
 	fi
 	postconf -e "smtpd_recipient_restrictions = $RESTRICTIONS" \
 		"unknown_address_reject_code = 550" \
-		"smtpd_policy_service_default_action = DUNNO"
+		"smtpd_policy_service_default_action = DUNNO" \
+		"mxs_submission_recipient_restrictions = $RESTRICTIONS, permit_sasl_authenticated, reject"
+	if postconf -M submission/inet >/dev/null 2>&1 && [[ -n $(postconf -M submission/inet) ]]; then
+		postconf -P 'submission/inet/smtpd_recipient_restrictions=$mxs_submission_recipient_restrictions'
+	fi
 	postfix check
 	postfix reload
 	log "applied"
@@ -59,12 +72,15 @@ apply)
 revert)
 	[[ -f $BACKUP ]] || { log "no backup at $BACKUP — nothing to revert"; exit 1; }
 	cp -p "$BACKUP" "$MAIN"
+	[[ -f $MASTER_BACKUP ]] && cp -p "$MASTER_BACKUP" "$MASTER"
 	postfix check
 	postfix reload
-	log "reverted main.cf from $BACKUP"
+	log "reverted main.cf (and master.cf if backed up)"
 	;;
 status)
-	postconf smtpd_recipient_restrictions unknown_address_reject_code smtpd_policy_service_default_action
+	postconf smtpd_recipient_restrictions unknown_address_reject_code smtpd_policy_service_default_action \
+		mxs_submission_recipient_restrictions
+	postconf -P submission/inet/smtpd_recipient_restrictions 2>/dev/null || true
 	;;
 *)
 	echo "usage: $0 apply|revert|status" >&2
