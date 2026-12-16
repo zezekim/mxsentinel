@@ -60,10 +60,18 @@ const (
 // 'received' events are excluded: they record acceptance into the relay, not an outbound
 // delivery attempt, so counting them would inflate the denominator with messages that
 // have not been attempted yet. Rows without a queue id cannot be tied to a message at all.
+//
+// Mail the relay did not carry for a customer is excluded too (nonCustomerMail):
+//   - bounce notices the relay generated itself (null sender, no SASL login). Each one
+//     restates a customer failure that is already counted, and those addressed to
+//     cPanel hostnames are refused by design, so counting them double-counts failures;
+//   - mail delivered to a local service (mx_host loopback), i.e. inbound DMARC reports
+//     handed to the dmarcrelay transport, which would flatter the rate.
+//
 // since/until are optional; the zero value means unbounded on that side.
 func messageOutcomeFilter(tenantID string, since, until time.Time) (string, []any) {
 	var b strings.Builder
-	b.WriteString("tenant_id = ? AND queue_id != '' AND event_type != 'received'")
+	b.WriteString("tenant_id = ? AND queue_id != '' AND event_type != 'received' AND NOT " + nonCustomerMail)
 	args := []any{tenantID}
 	if !since.IsZero() {
 		b.WriteString(" AND event_time >= ?")
@@ -75,6 +83,9 @@ func messageOutcomeFilter(tenantID string, since, until time.Time) (string, []an
 	}
 	return b.String(), args
 }
+
+// nonCustomerMail matches smtp_events rows that are not customer mail; see messageOutcomeFilter.
+const nonCustomerMail = `((sasl_username = '' AND envelope_from = '') OR mx_host IN ('127.0.0.1', '::1', 'localhost'))`
 
 // rowScanner is satisfied by both driver.Row and driver.Rows.
 type rowScanner interface{ Scan(dest ...any) error }
