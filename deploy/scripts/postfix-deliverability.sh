@@ -61,6 +61,8 @@ apply_dkim() {
 		echo "# end mxs-deliverability"
 	} >>"$DKIM_SIGNING"
 	grep -qE '^MTA[[:space:]]+ORIGINATING' "$DKIM_CONF" || echo "MTA ORIGINATING" >>"$DKIM_CONF"
+	# Log each signature added, so signing can be verified from the mail log.
+	grep -qE '^SyslogSuccess' "$DKIM_CONF" || echo "SyslogSuccess yes" >>"$DKIM_CONF"
 	if [[ -n $(postconf -M submission/inet 2>/dev/null) ]]; then
 		postconf -P 'submission/inet/milter_macro_daemon_name=ORIGINATING'
 	fi
