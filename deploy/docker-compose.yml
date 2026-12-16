@@ -265,6 +265,7 @@ services:
       MXS_POLICY_SUPPRESSION_CATEGORIES: "${MXS_POLICY_SUPPRESSION_CATEGORIES:-invalid_recipient}"
       MXS_POLICY_DSNLOOP: "${MXS_POLICY_DSNLOOP:-enforce}"
       MXS_POLICY_UNROUTABLE: "${MXS_POLICY_UNROUTABLE:-enforce}"
+      MXS_POLICY_DEADDOMAIN: "${MXS_POLICY_DEADDOMAIN:-enforce}"
     ports:
       - "127.0.0.1:10040:10040"
     depends_on:

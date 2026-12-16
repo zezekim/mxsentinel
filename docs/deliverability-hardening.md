@@ -91,3 +91,28 @@ for the `submission` service, so checks set only in `main.cf` never see that tra
 `postfix-deliverability.sh apply` now defines `mxs_submission_recipient_restrictions` and points
 `submission/inet/smtpd_recipient_restrictions` at it. Verify with
 `postconf -P submission/inet/smtpd_recipient_restrictions`.
+
+## Dead recipient domains (policyd `dead_domain`)
+
+policyd refreshes, every 10 minutes from ClickHouse, the recipient domains whose mail servers
+refused or timed out every connection over the last 7 days: at least
+`MXS_POLICY_DEAD_MIN_MESSAGES` (3) messages, over at least `MXS_POLICY_DEAD_MIN_SPAN` (12h),
+and not one delivery or SMTP reply. Mail to them is rejected at RCPT with `550 5.4.1` instead of
+sitting in the queue for 5 days and then bouncing. ClickHouse is optional: without it the check
+abstains. `MXS_POLICY_DEADDOMAIN=off|dryrun|enforce`.
+
+## DKIM for server-hostname senders
+
+Script and system mail from the cPanel servers is `From: <user>@<server hostname>` with no SPF
+or DKIM, so Gmail refuses it as unauthenticated (5.7.26 — 86 of ~110 DMARC/auth bounces on
+2026-12-16). `postfix-deliverability.sh apply` makes OpenDKIM sign it with the relay's published
+key `mxs._domainkey.sentinel.squidix.net` (relaxed-aligned for any `*.squidix.net` From), and
+tags port-587 sessions `milter_macro_daemon_name=ORIGINATING` with `MTA ORIGINATING` in
+opendkim.conf. Publishing SPF for the hostnames is still recommended.
+
+## What the headline rate counts
+
+The message-level outcome queries (overview headline, reports, cPanel metrics) exclude mail that
+is not customer mail: bounce notices the relay generated itself (null sender, no SASL login —
+each restates a failure already counted) and mail delivered to a local service (inbound DMARC
+reports to `dmarcrelay`).

@@ -9,6 +9,9 @@
 //     hostname, which that server always refuses ("insufficient privileges")  → 550 5.7.1
 //   - recipient domains whose every mail host resolves to 0.0.0.0/loopback/
 //     private space (spam sinks; Postfix would loop or time out)             → 550 5.4.4
+//   - recipient domains whose mail servers have refused or timed out EVERY
+//     connection for a sustained period with no delivery at all (learned from
+//     telemetry; such mail would sit in the queue for 5 days, then bounce)  → 550 5.4.1
 //
 // Every check has its own mode (off | dryrun | enforce). Dry-run returns DUNNO and reports
 // what it would have done, so a check can be watched in production before it bites.
@@ -90,6 +93,9 @@ type State struct {
 	Suspensions map[string]Suspension
 	// Suppressed recipient hashes (keyed HMAC of the lower-cased address).
 	Suppressed map[string]struct{}
+	// DeadDomains: lower-cased recipient domains that have not accepted a single connection
+	// over the learning window, with a short human description of the evidence.
+	DeadDomains map[string]string
 }
 
 // SuspKey is the lookup key for a (SASL login, sender) pair.
@@ -111,6 +117,7 @@ type Config struct {
 	Suppression Mode
 	DSNLoop     Mode
 	Unroutable  Mode
+	DeadDomain  Mode
 	HashKey     []byte
 }
 
@@ -184,6 +191,18 @@ func Decide(ctx context.Context, cfg Config, st *State, res Resolver, req Reques
 			d := Decision{Check: "unroutable", Detail: "all mail hosts of " + rcptDomain + " resolve to unroutable addresses"}
 			if cfg.Unroutable == Enforce {
 				d.Action = "REJECT 5.4.4 Recipient domain " + rcptDomain + " has no routable mail server"
+				return d
+			}
+			d.Action, d.DryRun = "DUNNO", true
+			return d
+		}
+	}
+	// 5. Recipient domain whose mail servers never accept a connection.
+	if cfg.DeadDomain != Off && rcptDomain != "" {
+		if ev, ok := st.DeadDomains[rcptDomain]; ok {
+			d := Decision{Check: "dead_domain", Detail: rcptDomain + ": " + ev}
+			if cfg.DeadDomain == Enforce {
+				d.Action = "REJECT 5.4.1 Mail servers for " + rcptDomain + " are not accepting connections (" + clip(ev, 120) + ")"
 				return d
 			}
 			d.Action, d.DryRun = "DUNNO", true

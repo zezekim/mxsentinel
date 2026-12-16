@@ -69,7 +69,7 @@ All services are thin `cmd/` entrypoints over shared `internal/` packages. Modul
 | `incidentd` | Turns reputation/DNS signals into queryable incidents |
 | `aid` | Reads pending incidents → local LLM → writes `ai_summary` / `ai_remediation` back to incident |
 | `abused` | Scores each (SASL login, envelope sender) pair on message-level outcomes (1h/24h/7d, `internal/abuse`) and records suspensions; `MXS_ABUSE_MODE` off/dryrun/enforce |
-| `policyd` | Postfix policy service (RCPT TO, fail-open): rejects suspended senders, suppressed recipients, DSN loops to the submitting server, spam-sink domains (`internal/policy`) |
+| `policyd` | Postfix policy service (RCPT TO, fail-open): rejects suspended senders, suppressed recipients, DSN loops to the submitting server, spam-sink domains, dead recipient domains learned from ClickHouse (`internal/policy`) |
 | `rbld` | Monitors relay's own egress IPs against DNSBLs; triggers Postfix hook to pull bad IPs |
 | `anomalyd` | Learns per-domain hourly volume baseline; opens incident on spike |
 | `fbld` | Ingests ARF feedback-loop complaints + pulls Gmail Postmaster reputation |

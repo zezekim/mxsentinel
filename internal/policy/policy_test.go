@@ -34,12 +34,13 @@ func state() *State {
 			SuspKey("cpanel-relay@ocean.squidix.net", "spammer1@ocean.squidix.net"): {Mode: Enforce, Reason: "168 of 168 spam", ID: "s1"},
 			SuspKey("cpanel-relay@ocean.squidix.net", "spammer2@ocean.squidix.net"): {Mode: DryRun, Reason: "x", ID: "s2"},
 		},
-		Suppressed: map[string]struct{}{Hash(key, "gone@example.org"): {}},
+		Suppressed:  map[string]struct{}{Hash(key, "gone@example.org"): {}},
+		DeadDomains: map[string]string{"dead.example": "9 messages, 0 connections accepted in 31h"},
 	}
 }
 
 func cfg(m Mode) Config {
-	return Config{Suspension: m, Suppression: m, DSNLoop: m, Unroutable: m, HashKey: key}
+	return Config{Suspension: m, Suppression: m, DSNLoop: m, Unroutable: m, DeadDomain: m, HashKey: key}
 }
 
 func rcpt(sasl, sender, to string) Request {
@@ -65,6 +66,8 @@ func TestDecide(t *testing.T) {
 		{"spam sink domain", "unroutable", true, rcpt(ocean, "ok@site.com", "return@deals.health-carereform.com"), Enforce},
 		{"private-only domain", "unroutable", true, rcpt(ocean, "ok@site.com", "x@lan.test"), Enforce},
 		{"dns error fails open", "", false, rcpt(ocean, "ok@site.com", "x@unknown.test"), Enforce},
+		{"dead domain", "dead_domain", true, rcpt(ocean, "", "bounce@DEAD.example"), Enforce},
+		{"dead domain dry-run", "dead_domain", false, rcpt(ocean, "ok@site.com", "x@dead.example"), DryRun},
 		{"normal mail", "", false, rcpt(ocean, "ok@site.com", "x@gmail.com"), Enforce},
 		{"off", "", false, rcpt(ocean, "spammer1@ocean.squidix.net", "gone@example.org"), Off},
 	}

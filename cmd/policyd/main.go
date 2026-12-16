@@ -22,7 +22,11 @@
 //	MXS_POLICY_SUPPRESSION_CATEGORIES  comma list (default invalid_recipient)
 //	MXS_POLICY_DSNLOOP        off | dryrun | enforce (default enforce)
 //	MXS_POLICY_UNROUTABLE     off | dryrun | enforce (default enforce)
-//	MXS_POLICY_RELOAD         reload interval (default 60s)
+//	MXS_POLICY_DEADDOMAIN     off | dryrun | enforce (default enforce): recipient domains
+//	                          whose mail servers refused/timed out every connection
+//	MXS_POLICY_DEAD_MIN_MESSAGES  messages that must have failed to connect (default 3)
+//	MXS_POLICY_DEAD_MIN_SPAN  first-to-last failure span required (default 12h)
+//	MXS_POLICY_RELOAD         reload interval (default 60s; dead domains every 10m)
 //	MXS_TELEMETRY_HASHKEY     must equal telemetryd's key, or suppression never matches
 package main
 
@@ -48,6 +52,7 @@ import (
 	"github.com/zezekim/mxsentinel/internal/config"
 	"github.com/zezekim/mxsentinel/internal/obs"
 	"github.com/zezekim/mxsentinel/internal/policy"
+	chstore "github.com/zezekim/mxsentinel/internal/store/clickhouse"
 	pgstore "github.com/zezekim/mxsentinel/internal/store/postgres"
 )
 
@@ -72,6 +77,7 @@ func run() error {
 		Suppression: policy.ParseMode(os.Getenv("MXS_POLICY_SUPPRESSION"), policy.Enforce),
 		DSNLoop:     policy.ParseMode(os.Getenv("MXS_POLICY_DSNLOOP"), policy.Enforce),
 		Unroutable:  policy.ParseMode(os.Getenv("MXS_POLICY_UNROUTABLE"), policy.Enforce),
+		DeadDomain:  policy.ParseMode(os.Getenv("MXS_POLICY_DEADDOMAIN"), policy.Enforce),
 		HashKey:     []byte(os.Getenv("MXS_TELEMETRY_HASHKEY")),
 	}
 	cats := splitList(envOr("MXS_POLICY_SUPPRESSION_CATEGORIES", "invalid_recipient"))
@@ -106,6 +112,15 @@ func run() error {
 	}
 	defer pg.Close()
 
+	// Dead recipient domains come from ClickHouse telemetry. It is optional: policyd starts
+	// and serves without it, and the dead-domain check simply abstains until a load succeeds.
+	var dead atomic.Pointer[map[string]string]
+	if pcfg.DeadDomain != policy.Off {
+		minMsgs := envInt("MXS_POLICY_DEAD_MIN_MESSAGES", 3)
+		minSpan := envDur("MXS_POLICY_DEAD_MIN_SPAN", 12*time.Hour)
+		go runDeadDomains(ctx, log, cfg, &dead, minMsgs, minSpan, loaded)
+	}
+
 	var state atomic.Pointer[policy.State]
 	load := func() {
 		lctx, cancel := context.WithTimeout(ctx, 30*time.Second)
@@ -113,6 +128,9 @@ func run() error {
 		st, err := loadState(lctx, pg, cats, state.Load())
 		if err != nil {
 			log.Error("reload policy state (failed parts keep their previous data)", "err", err)
+		}
+		if d := dead.Load(); d != nil {
+			st.DeadDomains = *d
 		}
 		state.Store(st)
 		loaded.WithLabelValues("suspensions").Set(float64(len(st.Suspensions)))
@@ -140,7 +158,7 @@ func run() error {
 	go func() { <-ctx.Done(); _ = ln.Close() }()
 	srv.SetReady(true)
 	log.Info("policyd listening", "addr", listen, "suspension", pcfg.Suspension, "suppression", pcfg.Suppression,
-		"suppression_categories", cats, "dsn_loop", pcfg.DSNLoop, "unroutable", pcfg.Unroutable)
+		"suppression_categories", cats, "dsn_loop", pcfg.DSNLoop, "unroutable", pcfg.Unroutable, "dead_domain", pcfg.DeadDomain)
 
 	res := newCachedResolver()
 	var wg sync.WaitGroup
@@ -200,6 +218,53 @@ func serve(ctx context.Context, conn net.Conn, log *slog.Logger, pcfg policy.Con
 		_ = conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
 		if _, err := fmt.Fprintf(conn, "action=%s\n\n", d.Action); err != nil {
 			return
+		}
+	}
+}
+
+// runDeadDomains connects to ClickHouse (retrying in the background, never blocking mail)
+// and refreshes the dead-domain set every 10 minutes. A failed refresh keeps the last set.
+func runDeadDomains(ctx context.Context, log *slog.Logger, cfg config.Config, dead *atomic.Pointer[map[string]string], minMsgs int, minSpan time.Duration, loaded *prometheus.GaugeVec) {
+	var ch *chstore.Store
+	for ch == nil {
+		c, err := chstore.New(ctx, cfg.ClickHouse)
+		if err == nil {
+			ch = c
+			break
+		}
+		log.Warn("clickhouse unavailable; dead-domain check abstains until it connects", "err", err)
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(30 * time.Second):
+		}
+	}
+	defer ch.Close()
+	refresh := func() {
+		qctx, cancel := context.WithTimeout(ctx, 60*time.Second)
+		defer cancel()
+		ds, err := ch.DeadRecipientDomains(qctx, 7*24*time.Hour, minMsgs, minSpan)
+		if err != nil {
+			log.Error("load dead recipient domains (keeping previous set)", "err", err)
+			return
+		}
+		m := make(map[string]string, len(ds))
+		for _, d := range ds {
+			m[d.Domain] = fmt.Sprintf("%d messages failed to connect over %s, none accepted", d.Messages, d.Span.Round(time.Hour))
+		}
+		dead.Store(&m)
+		loaded.WithLabelValues("dead_domains").Set(float64(len(m)))
+		log.Info("dead recipient domains loaded", "count", len(m))
+	}
+	refresh()
+	t := time.NewTicker(10 * time.Minute)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+			refresh()
 		}
 	}
 }
@@ -338,6 +403,14 @@ func envDur(k string, def time.Duration) time.Duration {
 		if d, err := time.ParseDuration(v); err == nil {
 			return d
 		}
+	}
+	return def
+}
+
+func envInt(k string, def int) int {
+	var n int
+	if _, err := fmt.Sscanf(os.Getenv(k), "%d", &n); err == nil && n > 0 {
+		return n
 	}
 	return def
 }
